@@ -65,16 +65,23 @@ protocol MaqamLive (Performer, App, Audio, Recorder, Ffmpeg, Llm, Web, Disk) {
       -- record: an offline render on a worker thread, encoded by ffmpeg
       m: Record from Performer to App;
       r: Render from App to Recorder cause m;
-      e: Encode from Recorder to Ffmpeg cause r;
       choice {
-        Encoded from Ffmpeg to Recorder cause e;
-        mp: WriteMp4 from Recorder to Disk cause r;
-        Written from Disk to Recorder cause mp;
-        Saved from Recorder to App cause r;
-        RecordDone from App to Performer cause m;
-        continue Live;
+        e: Encode from Recorder to Ffmpeg cause r;
+        choice {
+          Encoded from Ffmpeg to Recorder cause e;
+          mp: WriteMp4 from Recorder to Disk cause r;
+          Written from Disk to Recorder cause mp;
+          Saved from Recorder to App cause r;
+          RecordDone from App to Performer cause m;
+          continue Live;
+        } or {
+          EncodeFailed from Ffmpeg to Recorder cause e;
+          RenderFailed from Recorder to App cause r;
+          RecordFailed from App to Performer cause m;
+          continue Live;
+        }
       } or {
-        EncodeFailed from Ffmpeg to Recorder cause e;
+        -- the render fails before ffmpeg starts (ffmpeg missing, too long, nothing to play)
         RenderFailed from Recorder to App cause r;
         RecordFailed from App to Performer cause m;
         continue Live;
