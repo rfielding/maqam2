@@ -2,18 +2,27 @@
 
 This document is normative. It fixes what maqam2 synthesizes for every sequencer event: which
 voices exist, how each one is computed sample by sample, how voices are allocated and freed, the
-shared random generator, the sympathetic-string resonator bank, the soft clip, and the exact order
-in which all of it reaches the per-bus sums that `signal-chain.md` takes over. It also fixes what
+shared random generator, the sympathetic-string resonator bank, the soft clip, and the order in
+which all of it reaches the per-bus sums that `signal-chain.md` takes over. It also fixes what
 the recorder (`services.md`) synthesizes, which differs from the live path.
 
-Where this document says "exactly", an implementation must reproduce the stated arithmetic in the
-stated numeric type and order (see "Numeric precision"). Behavior was taken from the upstream Rust
-at revision 72c11f5 (`synth.rs`, `sympathetics.rs`, `analog.rs`, `audio.rs`, `record_old.rs`);
-where its documents disagree with it, the code is what is specified here ("Gaps closed").
+**Tiers** (`README.md`). What is spawned is **exact**: the random generator and the order of its
+draws, melody evolution, which voices are created in which frame with which kind, frequency,
+sustain and gain, how many samples each voice lasts, the voice pool and the onset record (section
+11 lists them). How the voices, the strings and the soft clip sound is **comparable**: sections 5,
+7.2, 7.3 and 8 give a **reference algorithm**. Its stages, their order, its parameters, ranges
+and defaults and the constants that give it its character are normative; an implementation may
+realize any stage with another algorithm or numeric precision whose output is comparable to the
+reference by the registry's markdown section `comparison`. Where this document says "exactly", it
+speaks of the exact tier. Behavior was taken from the upstream Rust at revision 72c11f5
+(`synth.rs`, `sympathetics.rs`, `analog.rs`, `audio.rs`, `record_old.rs`); where its documents
+disagree with it, the code is what is specified here ("Gaps closed").
 
 Notation: `sr` is the output sample rate in Hz. `f64` and `f32` are IEEE 754 binary64 and
-binary32. `TAU64` is 2*pi rounded to f64 (6.283185307179586); `TAU32` is 2*pi rounded to f32
-(6.2831855); `QPI32` is pi/4 rounded to f32 (0.7853982). `clamp(x, lo, hi)` is `min(max(x, lo), hi)`.
+binary32; the types written in the formulas are binding for the exact tier and are the
+reference's elsewhere (section 11). `TAU64` is 2*pi rounded to f64 (6.283185307179586); `TAU32`
+is 2*pi rounded to f32 (6.2831855); `QPI32` is pi/4 rounded to f32 (0.7853982).
+`clamp(x, lo, hi)` is `min(max(x, lo), hi)`.
 `trunc`, `floor` and `round` are the usual functions; `round` rounds halves away from zero.
 `fract32(x) = x - trunc(x)` in f32. `fmod32(x, y)` is the exact IEEE remainder with the sign of
 `x` (C `fmodf`). Lists are 0-indexed.
@@ -24,23 +33,30 @@ There are six voice kinds. None is chosen by the performer: every sequencer even
 spawns a fixed set of voices (section 3). There is no oud voice and no per-note instrument
 selection; register comes only from the frequencies computed below.
 
-| Kind | Name in this spec | Role | Routing class (section 7) | Sym partition (section 5) |
+| Kind | Name (onset `voice`, 3.4) | Role | Routing slot (section 9 step 9) | Sym partition (7.4) |
 |---|---|---|---|---|
-| MelodyFm | kanun | every note of the phrase melody and its added octaves and fifths | kanun | kanun |
-| SubBass | bass | root bass, sub-octave ladder, turnaround leading tone | bass | bass |
-| FloorTom | kick | pitched tom/kick on kicks and two milestones | drums | drums |
-| Snare | snare | noise burst on snares | unrouted | drums |
-| Crash | crash | noise and 10x shimmer on a phrase start | unrouted | drums |
-| PhraseChange | phrase-change tom | swept tom on a phrase change milestone | unrouted | none |
+| MelodyFm | `kanun` | every note of the phrase melody and its added octaves and fifths | kanun | kanun |
+| SubBass | `bass` | root bass, sub-octave ladder, turnaround leading tone | bass | bass |
+| FloorTom | `kick` | pitched tom/kick on kicks and two milestones | drums | drums |
+| Snare | `snare` | noise burst on snares | none (always dry) | drums |
+| Crash | `crash` | noise and 10x shimmer on a phrase start | none (always dry) | drums |
+| PhraseChange | `phrase-change-tom` | swept tom on a phrase change milestone | none (always dry) | none |
+
+In prose the last kind is called the phrase-change tom.
 
 A rhythm subdivision is a kick or a snare (`tuning.md`: the first subdivision of a group of two or
 more is a kick, every other subdivision, and every group of one, is a snare). Each event carries
 the melody frequency `hz` of its subdivision (`tuning.md`: `frequencies[min(degree, n-1)]`).
 
-## 2. The shared random generator
+## 2. The random generators
 
-One generator `R` supplies every random value of the synthesis: snare and crash noise, voice
-pans, and the melody evolution of section 4. Its state is one unsigned 64-bit integer `s`.
+Two generators of the same algorithm supply every random value: **`E`** serves only the melody
+evolution of section 4 and is **exact** (it decides pitches, so every implementation draws from it
+exactly as written); **`R`** serves the synthesis (snare and crash noise, voice pans) and is
+**comparable**: the algorithm below is its reference, and an implementation may use any
+deterministic generator with the same distributions (noise in [-1, 0], pans in [0, 0.5], see G2),
+drawn in any order, because noise and pans only change how a render sounds. The algorithm, for
+either generator (`E` must follow it exactly): the state is one unsigned 64-bit integer `s`.
 
 - Initial state: `s0 = 0xDEADBEEFCAFEF00D`.
 - `next()`: `s := (s * 2862933555777941757 + 3037000493) mod 2^64`; return the new `s`.
@@ -49,17 +65,20 @@ pans, and the melody evolution of section 4. Its state is one unsigned 64-bit in
   not [-1, 1): see G2. Required exactly.
 - `rand_unit()`: `u = next() >> 33`; convert to f32 (round to nearest even); divide by
   4294967296.0 in f32. **Range [0, 0.5]**, not [0, 1): see "Gaps closed" G2. Required exactly.
-- `rand_bool(p)`: `rand_unit() < p` (one draw).
+- `rand_bool(p)`: `rand_unit() < p` (one draw), compared in f32 with `p` the f32 nearest the
+  written constant.
 - `rand_range(lo, hi)`: if `lo >= hi` return `lo` **without drawing**; else
   `lo + (next() mod (hi - lo))` with unsigned 64-bit arithmetic.
 
-Exactly one generator exists per engine. The live engine's generator starts at `s0` when the
-process starts and is never reseeded (Clear and loads do not reseed it). The offline render
-(`--render`) sets it to `s0` immediately before its first sample. The recorder has its own
-generator, set to `s0` at the start of each recording (G1). Nothing outside the audio engine (or
-the recorder) draws from it. Values are drawn in exactly the order this document gives: within a
-frame, first the sequencer tick (evolution draws), then spawning (pan draws, in spawn order), then
-voice sampling (noise draws, in voice-list order).
+These functions use only integer arithmetic, one integer-to-f32 conversion, a division by a power
+of two and one f32 subtraction, so `E` is reproduced exactly everywhere.
+
+Each engine has one `E` and one `R`. The live engine's start at `s0` when the process starts and
+are never reseeded (Clear and loads do not reseed them). The offline render (`--render`) sets both
+to `s0` immediately before its first sample. The recorder has its own pair, set to `s0` at the
+start of each recording (G1). Nothing outside the audio engine (or the recorder) draws from them.
+`E` is drawn only by evolution, in the order section 4 gives; the reference draws `R` within a
+frame for spawning (pans, in spawn order), then voice sampling (noise, in voice-list order).
 
 ## 3. Spawning
 
@@ -89,14 +108,14 @@ the voice is spawned, in the listed order); otherwise `pan = 0.0`.
 
 `snap(x, scale)`: if `scale` is empty, return `x`. Otherwise, for each scale frequency `f` in
 order and each octave `k` = -2, -1, 0, 1, 2 in that order, the candidate `c = f * 2^k` (f64, the
-power exact) has distance `|log2(c / x)|`; return the first candidate with the strictly smallest
-distance.
+power exact) has distance `max(c / x, x / c)` (f64 divisions; the same order as `|log2(c / x)|`,
+and exact everywhere, G15); return the first candidate with the strictly smallest distance.
 
 Inputs of a spawn: the event and its `hz`; the current sustain `S` (the `s`/`sus` setting,
 0.05..10 s, default 1.25; voices keep the value they were spawned with); `scale` and `root`, the
 frequency list and `root_hz` of the timeline entry that is current after the frame's tick (an
 entry without a scale has an empty list and, if no entry exists at all, `root = 0.0`);
-`sub = 60 / (bpm * 2)` seconds (one subdivision, f64; the recorder uses 0.25, section 8);
+`sub = 60 / (bpm * 2)` seconds (one subdivision, f64; the recorder uses 0.25, section 10);
 `P`, the phrase duration below.
 
 ### 3.3 What is spawned
@@ -134,12 +153,49 @@ Kick event `hz`, in order: kick freq 40.0 (pan 0); kanun freq `hz`, sus `S`, pan
 `snap(root / 8.0, scale)`, sus `S * 0.85`, gain 0.1, panned; kanun freq `snap(root / 4.0, scale)`,
 sus `S * 0.20`, gain 0.1, panned; bass freq `root * 0.5`, sus `sub * 0.95`, gain 0.15, pan 0.
 
-Snare event `hz`, in order: snare, panned; kanun freq `hz`, sus `S`, panned; kanun freq
-`snap(hz * 1.5, scale)`, sus `S * 0.50`, gain 0.06, panned.
+Snare event `hz`, in order: snare (freq 0.0: it has no pitch), panned; kanun freq `hz`, sus `S`,
+panned; kanun freq `snap(hz * 1.5, scale)`, sus `S * 0.50`, gain 0.06, panned.
 
 Drum voices ignore `sus`. A voice spawned in a frame is sampled in that same frame at `age` 0.
 
-## 4. Melody evolution (a consumer of R)
+All of section 3 is exact: frequencies, sustains and gains are computed in the written types and
+order (f64 for `freq` and `sus`), and pans are the f32 operations on R's values given in 3.2.
+
+### 3.4 The onset record (`--render … --onsets <path>`)
+
+The onset record is the exact-tier trace of what this section spawns during an offline render
+(the flag: `terminal.md` 1.1; how renders are compared: the registry's markdown section
+`comparison`). **Every voice created by 3.3** writes one line: the phrase-start voices (3.3.1),
+each voice of the sub-bass ladder (3.3.2), the milestone voices (3.3.3) and the event voices
+(3.3.4), drum hits included (kick, snare, crash, phrase-change tom: one line per voice). Lines
+follow spawn order: frames ascending, and within a frame the order of 3.3. Only frames the render
+writes to its WAV count. A voice that is not created because the pool is full (section 6) writes
+no line. Nothing else writes a line: not the
+sympathetic strings or their modes, not the effects, the live input, NAM, a control row or an
+evolution.
+
+Each line is one JSON object followed by `\n`, the keys in this order, no spaces, every value a
+JSON string:
+
+```
+{"frame":"<frame>","voice":"<voice>","bus":"<bus>","freq_hz":"<freq>"}
+```
+
+- `frame`: the index of the frame in which the voice is spawned (and sampled at age 0), counted
+  from 0 at the render's first frame, in decimal without leading zeros.
+- `voice`: the kind's name from the table of section 1: `kanun`, `bass`, `kick`, `snare`, `crash`
+  or `phrase-change-tom`.
+- `bus`: the accumulator the voice is added to in that frame (section 9 step 9): `bass`, `kanun`
+  or `drums` when `vcf all` is off and the VCF of the voice's routing slot is on, otherwise `dry`.
+  Snare, crash and phrase-change tom are always `dry`. (`sym` never appears: the sym bus carries
+  only the strings, which spawn nothing.)
+- `freq_hz`: the voice's `freq` (3.2) with exactly six decimals, rounded from its exact binary
+  value, ties to even (`{:.6}` of `terminal.md` 0): `0.000000` for a snare.
+
+Two implementations' records of one session, cycle count and rate are equal: frame, voice and bus
+exactly, `freq_hz` to 1e-6 relative.
+
+## 4. Melody evolution (the only consumer of E)
 
 After every completed play of a phrase (each bar wrap, `timeline.md`), the live engine evolves
 that phrase's bar; the recorder does the same after each rendered play. A bar has `groups` (the
@@ -155,7 +211,11 @@ same two helpers:
   `min(round(from + (s/g) * (to - from)), 7)` computed in f64. (Degrees are capped at 7 even for
   longer scales; the event lookup caps again at n_freq - 1.)
 
-`evolve(bar)`, in order, with draws from R exactly where written:
+Section 4 is exact: it decides which degrees, and so which pitches, the next play has. `r` is
+compared in f32 with the f32 nearest each written constant (0.08, 0.20).
+
+`evolve(bar)`, in order, with draws from `E` exactly where written (`rand_unit`, `rand_range` and
+`rand_bool` below are `E`'s):
 
 1. If `n < 2` or `n_freq = 0`, stop (no draws).
 2. `mid = max(n_freq div 2, 1)`. `r = rand_unit()`.
@@ -175,21 +235,28 @@ change, so it needs no allocation.
 
 ## 5. Voices, sample by sample
 
-5.1 Common steps. For one sample of a voice, exactly:
+The waveforms and envelopes of this section are the reference algorithm (comparable): their
+shapes, frequencies, harmonic weights, sweep and decay rates, envelope times and gains are
+normative, the f64/f32 arithmetic is the reference's. A voice's lifetime is exact: `dt`, `t` and
+every `fin` comparison are computed in f64 exactly as written, because they fix how many samples
+the voice lasts and so how many noise draws a snare or crash makes.
+
+5.1 Common steps. For one sample of a voice:
 
 1. `dt = 1.0 / sr` (f64); `t = age * dt` (f64; `age` converted exactly; never `age / sr`).
 2. Compute `osc` (f32), `amp` (f32) and `fin` (boolean) by kind (5.2-5.7).
 3. `age := age + 1`; if `fin`, `done := true` (this sample is still output).
 4. `out = clamp(((osc * amp) * gain) * 1.0, -1.0, 1.0)` in f32 (the factor 1.0 is the
-   unused upstream release gain, G4; it does not change the value).
+   unused upstream release gain, G4; it does not change the value). The clamp is required in
+   every implementation.
 
 A voice is therefore sampled for ages 0, 1, ..., k, where k is the first age with `k * dt > T_end`,
 and is removed at the end of the frame in which it produced that last sample.
 
-The waveform override `wave` (section 7) is one of none, sin, tri, squ, saw. `W(phase)` with an
-override: `p = phase - floor(phase)` (f64); sin: `f32(sin(p * TAU64))`; tri: `f32(1.0 - 4.0 * |p -
-0.5|)`; squ: `1.0` if `p < 0.5` else `-1.0`; saw: `f32(2.0 * p - 1.0)`. Without an override,
-`W(phase) = f32(sin(phase * TAU64))` (no floor) except for the kanun (5.6).
+The waveform override `wave` (section 9 step 9) is one of none, sin, tri, squ, saw. `W(phase)`
+with an override: `p = phase - floor(phase)` (f64); sin: `f32(sin(p * TAU64))`; tri:
+`f32(1.0 - 4.0 * |p - 0.5|)`; squ: `1.0` if `p < 0.5` else `-1.0`; saw: `f32(2.0 * p - 1.0)`.
+Without an override, `W(phase) = f32(sin(phase * TAU64))` (no floor) except for the kanun (5.6).
 
 5.2 Kick (FloorTom). `f = freq * (1.0 + 1.8 * exp(-t * 12.0))` (f64); `phase := phase + f * dt`;
 `osc = W(phase)`; `amp = f32(exp(-t * 7.0))`; `fin = t > 0.55`. Override: the drums slot.
@@ -246,7 +313,8 @@ Envelope, first matching branch, f64 then f32:
 All voices live in one pool preallocated before the audio starts, with capacity
 **1024** voices (G3). The pool is an ordered list: a spawned voice is appended after all live
 voices; removing finished voices keeps the others in their order. Voices are sampled and summed in
-list order, and that order fixes every f32 sum and the order of noise draws.
+list order, which fixes the order of noise draws (exact); the reference also sums them in that
+order.
 
 - Allocation: spawning appends; nothing is allocated or freed on the audio path.
 - Full pool: a voice that does not fit is not created. Its pan draw (if it is panned) is still
@@ -261,6 +329,14 @@ The sympathetic strings ("sym", aliases tanbura, tambura, sympathetics) are a ba
 partitions, each a resonator bank of its own: **mic**, **kanun**, **bass**, **drums**. All four
 are tuned identically; each has its own excitation, decay, gain and state. The bank's output is
 `mic + kanun + bass + drums` (f32, in that order), one mono sample per frame.
+
+The settings, ranges, defaults and commands (7.1), when the bank retunes (7.2 "When") and what
+excites each partition (7.4) are normative behavior. The rest of 7.2 and 7.3 is the reference
+algorithm (comparable): its character is the 320..640 Hz fold, the partial table, the 4500 Hz
+limit, the 8-cent merge, the drift (rates 0.08..0.32 Hz, depth 1.7 cents), the decay law, the
+excitation detector and the output stage; the bounds (at most 64 targeted modes, capacity 256 per
+partition, no allocation on retune) are required of every implementation. The f32 arithmetic is
+the reference's.
 
 ### 7.1 Settings and defaults
 
@@ -319,7 +395,7 @@ Strings that are no longer targeted keep ringing and decay; they are dropped onc
 
 ### 7.3 One sample of one partition
 
-Input `x` (f32) is the partition's excitation (7.4). All arithmetic f32, exactly in this order;
+Input `x` (f32) is the partition's excitation (7.4). The reference computes in f32 in this order;
 the state starts `env = 0`, `prev_env = 0`, `floor = 0.002`, `gate = 0`, `prev_in = 0`:
 
 1. `d = tanh32(x * gain)`; `m = |d|`.
@@ -370,7 +446,9 @@ example `sym kanun 1`.
 
 ## 8. Soft clipping
 
-`soft_clip(x)` (f32, exactly): `d = x * 0.85`; `y = d + 0.2 * ((d * d) * d)`; return `tanh32(y)`.
+`soft_clip(x)`: `d = x * 0.85`; `y = d + 0.2 * ((d * d) * d)`; return `tanh32(y)`. The curve is
+normative; the reference computes it in f32, and an implementation may evaluate it with any
+precision or approximation of `tanh` that stays comparable and bounded by 1 in magnitude.
 It is odd, about 0.85x for quiet signals, and strictly inside (-1, 1) for finite x (1.0 once
 tanh32 rounds to 1). The live path applies it to each channel of the master mix after the
 effects and `vol` (`signal-chain.md`); the recorder applies it after its effects. Nothing else in
@@ -378,7 +456,8 @@ the synthesis uses it; the sympathetic strings have their own tanh stages (7.3).
 
 ## 9. The per-frame order (live engine and offline render)
 
-One frame (one sample per channel) of the audio engine, exactly in this order:
+One frame (one sample per channel) of the audio engine, in this order (the order is normative;
+steps 1, 2, 4 and 5, when step 3 retunes, and the routing of step 9 are exact):
 
 1. Sequencer tick (`timeline.md`): may evolve a bar (section 4) and returns an optional event, an
    optional milestone and an optional control.
@@ -389,17 +468,21 @@ One frame (one sample per channel) of the audio engine, exactly in this order:
    effect tick automation (`signal-chain.md`).
 6. Read the live input frame and pass it through NAM and the cabinet (`signal-chain.md`): `mic_in`.
 7. (Voices that finished in an earlier frame were removed at its end, section 6.)
-8. Silence: if there is no live input stream, the pool is empty, no effect is on, sym is off, no
-   partition has energy, `vcf all` is off, `vcf mic` is off and NAM is not active, then the VCF
-   filters are reset, the frame is 0.0 on every channel, and steps 9-11 are skipped (the strings
-   are not processed in that frame).
+8. Quiet frame (`signal-chain.md` 4.6 owns the rule; its wording): after the live input stage, a
+   frame is **quiet** when all of these hold: there is no input device, no voice is sounding (the
+   pool is empty after this frame's spawning), the effects chain is not active (active:
+   flanger, chorus, reverb or ping-pong on; the cabinet does not count), `sym` is off, the
+   sympathetic strings have no energy (7.3), the all VCF and the mic VCF are off, and NAM is not
+   active. On a quiet frame all six filters are reset, every output channel is 0, and steps 9 to
+   11 are skipped (the sympathetic strings do not run). The decision is made for every frame,
+   never once per block.
 9. Voices, in list order. For each voice: its override `wave` is the waveform of its slot (kick:
    drums, kanun: kanun, bass: bass; the others never) when `vcf all` is off and that slot's VCF
    is on and its wave is not `mic`; otherwise none. Compute `out` (5), then `l`, `r` and mono (5.9).
    Add mono to its partition's excitation sum (7.4). Add `(l, r)` to exactly one accumulator:
    the slot's bus accumulator (bass, kanun or drums) when `vcf all` is off and that slot's VCF is
    on; otherwise the dry accumulator. Snare, crash and phrase-change tom always go to dry.
-   Accumulators start at 0.0 every frame and sum in f32 in list order.
+   Accumulators start at 0.0 every frame; the reference sums them in f32 in list order.
 10. Sympathetic bank: if sym is on, the four partitions get `(mic_in, kanun sum, bass sum, drums
     sum)` scaled as in 7.4; if off, all four get 0.0. Output `sym` (mono, f32).
 11. Hand-off to `signal-chain.md`: the stereo accumulators `dry`, `bass`, `kanun`, `drums`, the
@@ -409,11 +492,15 @@ One frame (one sample per channel) of the audio engine, exactly in this order:
 12. End of frame: remove finished voices.
 
 The engine's output does not depend on the device block size: commands from the app are taken
-only between blocks, and every step above runs per frame. The offline render runs the same engine
-with no live input stream (`mic_in` = 0.0 every frame), R set to `s0` first, commands only from the
-loaded session, and writes `(left + right) * 0.5` (f32) of each output frame; when it stops is
-fixed in `terminal.md` and `timeline.md`. No block-wise approximation of any step (for example
-computing the resonator coefficients once per block) is allowed (G7).
+only between blocks, and every step above runs per frame. An implementation may compute a slowly
+varying quantity of the comparable tier (for example the resonators' drift and coefficients) at a
+control rate instead of every frame, when the result stays comparable and the control grid is
+counted in frames from the engine's start, never per device block (G7). The offline render runs
+the same engine with no live input stream (`mic_in` = 0.0 every frame), R set to `s0` first,
+commands only from the loaded session, and writes `(left + right) * 0.5` of each output frame;
+its length follows from the frames of n cycles as `timeline.md` 6 defines them, by the stop rule
+of `services.md` 2.3 (`signal-chain.md` 6.5), and with `--onsets` it also writes the onset record
+(3.4).
 
 The engine publishes no meter of the voices or buses; the input and NAM level meters are
 `signal-chain.md`'s.
@@ -422,7 +509,8 @@ The engine publishes no meter of the voices or buses; the input and NAM level me
 
 The recorder (`m`, `services.md`) does not reuse the live path. It renders the timeline offline
 at a fixed **44100 Hz** with its own copy of the phrases, its own pool (same rules as section 6)
-and its own R (set to `s0` at the start of each recording). It synthesizes exactly as follows.
+and its own R (set to `s0` at the start of each recording). It synthesizes as follows; its frame
+counts, spawns and draws are exact, its samples comparable (section 11).
 
 1. It expands one cycle of the timeline (`services.md`): controls change bpm, sustain, VCF and
    effects for the entries after them; sym, NAM, vol, bus vol and dry controls are ignored; a stop
@@ -453,30 +541,58 @@ and its own R (set to `s0` at the start of each recording). It synthesizes exact
    `peak > 0.001`, else 1.0; each sample becomes the 16-bit integer `clamp(s * g * 32767.0,
    -32768.0, 32767.0)` truncated toward zero; stereo 16-bit PCM WAV at 44100 Hz.
 
-## 11. Numeric precision
+## 11. Tiers, precision and determinism
 
-- Types are as written: voice time, frequency, phase and envelopes in f64, converted to f32 where
-  stated; voice outputs, pans, accumulators, the strings and the soft clip in f32; R in unsigned
-  64-bit integers.
-- Every operation is rounded to its type in the written order. Fused multiply-add and any other
-  contraction or reassociation are forbidden (C: `-ffp-contract=off`, no `-ffast-math`; the
-  same for every compiler). Subnormals are not flushed.
-- `exp`, `sin`, `cos`, `log2` and `pow` of f64 and their f32 counterparts (`sin32`, `cos32`,
-  `tanh32`, `pow32`, `log2_32`) must return the correctly rounded result or one within 1 ulp; an
-  f32 function may be computed in f64 and rounded once. `sqrt32` is correctly rounded.
-- Discrete results must agree exactly between implementations: R's values, every comparison made
-  on them (pans, evolution), which voices exist and for how many samples, mode lists and their
-  order. Continuous samples of one implementation are bit-identical on every run. Between
-  implementations that use correctly rounded functions they are bit-identical; otherwise a render
-  agrees within 1e-4 per sample without the strings, and within 1e-3 with excited strings, whose
-  near-unit pole radii accumulate ulp differences (open question Q1).
-- The test values below are rounded to the printed digits and must be met within 1e-6.
+**Exact** (every implementation agrees exactly; conformance compares exactly):
+- `E`: its state, every value it returns and the order of its draws (sections 2 and 4); `R` is
+  comparable (section 2);
+- melody evolution, `zigzag`, `expand` (section 4) and `snap` (3.2);
+- spawning (section 3): which voices are created, in which frame and order, with which kind,
+  `freq`, `sus` and `gain` (the pan is comparable: it comes from `R`);
+- each voice's lifetime in samples (section 5: `dt`, `t`, the `fin` comparisons) and the pool
+  (section 6): its capacity, its order, which voices exist;
+- the routing of each voice to an accumulator (section 9 step 9; the quiet rule of step 8 is
+  normative, but whether the strings still have energy depends on comparable values);
+- the onset record (3.4), and the recorder's frame counts, spawns and draws (section 10).
+
+These use integer arithmetic, IEEE basic operations (+, -, *, /, comparisons, conversions) and
+`round`, `floor`, `trunc`, and no transcendental function, so each is computed exactly as written,
+in the stated types and order, without contracting these few expressions (no fused multiply-add
+in them), and agrees everywhere.
+
+**Comparable** (everything else: every sample value): the voices' waveforms and envelopes, the
+pan law, the sympathetic strings, the soft clip, the recorder's samples. The formulas are the
+reference algorithm. An implementation may realize any stage with other numeric types (f32
+throughout, f64 throughout, mixed), another order of operations, fused multiply-add, SIMD,
+approximations of `sin`, `cos`, `exp`, `pow`, `tanh`, `log2`, a control rate for slowly varying
+quantities (section 9), or another algorithm with the same character, when its output is
+comparable to the reference by the registry's markdown section `comparison`. Performance comes
+first: where the reference would miss the audio deadline in some language, the implementation
+substitutes a cheaper comparable algorithm (`signal-chain.md` 6.6) and records it in its
+`Implementation.lean`.
+
+**Determinism within one implementation**: the same session, rate and cycle count give the same
+samples on every run (no unseeded randomness, no order that depends on thread timing, no
+uninitialized state), and the samples do not depend on the device or render block size.
+
+**Safety** (every implementation): each voice's output is clamped to [-1, 1] (5.1); the strings'
+resonator state is bounded (the reference clamps each mode to [-4, 4], 7.3) and their output
+passes a bounded stage (`tanh` in the reference); the soft clip is bounded by 1; nothing on the
+audio path allocates, frees or blocks (sections 6 and 7.2). An implementation may flush
+subnormals to zero (FTZ/DAZ) anywhere in this document.
+
+**How the test values were computed** (a note, not a requirement): the reference in the written
+types, every operation rounded in the written order without contraction, correctly rounded `sin`,
+`cos`, `exp`, `log2`, `pow` and `tanh`, subnormals kept.
 
 ## 12. Gaps closed
 
 - **G1 Seeding.** Upstream has one process-wide generator shared by the audio thread and the
   recorder thread, so neither is reproducible. Here: the live engine's R starts at `s0`; the
-  offline render resets it to `s0`; the recorder has its own R reset to `s0` per recording.
+  offline render resets it to `s0`; the recorder has its own R reset to `s0` per recording. The
+  same holds for E. Separating E (evolution, exact) from R (noise and pans, comparable) is a
+  decision of this specification: upstream evolution shared R with the noise, which would tie the
+  exact pitches to every implementation's noise.
 - **G2 `rand_unit` range.** Upstream divides a 31-bit value by 2^32, so `rand_unit` lies in
   [0, 0.5], and `rand_signed` divides it by 2^31 and subtracts 1, so it lies in [-1, 0]. Kept
   exactly, with its consequences: snare and crash noise is one-sided (all samples at or below 0,
@@ -493,15 +609,23 @@ and its own R (set to `s0` at the start of each recording). It synthesizes exact
   quietest untargeted mode replaced when full.
 - **G6 Targets.** Non-finite and non-positive target frequencies are skipped (upstream loops
   forever on infinity). The candidate list's bound, 573, follows from the 8-cent merge.
-- **G7 Exact per-sample processing.** The earlier Zig port computed the resonator coefficients
-  and the silence decision once per block; not allowed here.
+- **G7 Per-frame decisions.** The earlier Zig port computed the resonator coefficients and the
+  silence decision once per device block. The quiet decision is made for every frame (a voice
+  starting inside a block is never silenced); slowly varying coefficients may be computed at a
+  control rate counted in frames from the engine's start, when the output stays comparable and
+  does not depend on the block size (section 9).
 - **G8 Retune triggers.** Retuning follows the current entry's id, including a one-frame retune to
   an empty list when the position rests on a control or jump entry, and not an in-place phrase
   edit. Kept as upstream.
-- **G9 Silence.** The exact silence condition of section 9 step 8 is required: it decides whether
-  the strings and filters advance.
+- **G9 Silence.** The quiet-frame condition (section 9 step 8, worded and owned by
+  `signal-chain.md` 4.6) is required: it decides whether the strings and filters advance. This
+  document used to state it differently (any effect on, the cabinet included; "no live input
+  stream"); `signal-chain.md`'s wording wins.
 - **G10 PhraseChange.** Its voice spawns only with an event in the same frame, which is rare; kept.
-- **G11 No FMA.** Upstream Rust never contracts; C compilers do by default; forbidden.
+- **G11 Arithmetic.** Upstream leaves libm, contraction and subnormals to the platform, so its
+  samples differ between machines. Here the exact items of section 11 are computed as written and
+  agree everywhere; every sample value is comparable to the reference and deterministic within one
+  implementation. No implementation is required to reproduce another's samples bit for bit.
 - **G12 Recorder.** Section 10 is the whole recorder synthesis, including its omissions.
 - **G13 Documents.** README says the default sym tuning behaves like `sym harmony root 1.0`; the
   code adds the fourth and fifth of the first target without harmony and not with it (7.2). Code
@@ -510,11 +634,23 @@ and its own R (set to `s0` at the start of each recording). It synthesizes exact
   not on the drums bus: `vcf drums` and `vol drums` reach only the kick.
 - **G14 Evolution with one note.** `max(1, min(x, n_freq - 1))` replaces upstream's clamp, which
   panics when `n_freq = 1`; identical for two notes or more.
+- **G15 `snap` distance.** Upstream compares `|log2(c / x)|`, whose last bit depends on the
+  platform's `log2`. Here `max(c / x, x / c)` is compared (3.2): the same order, computed with
+  IEEE divisions only, so the snapped pitch, an exact-tier result, agrees everywhere.
 
 ## 13. Conformance tests
 
 Unless stated, `sr = 48000`, R freshly set to `s0`, the voice sampled alone from age 0, values are
 `out` before panning.
+
+**Which checks are exact.** The generator algorithm's values (tests 1 to 3, exact for `E`; for `R`
+they check the reference), every sample count ("exactly N samples", "N samples"), `snap` (18), the spawn lists except their pans (19 to
+21), evolution (30, 31), the pool (33), the recorder's frame counts and gain (34), determinism
+(35) and the onset record (36) are exact: printed decimals are met to the printed digits.
+**Every other value checks the reference algorithm**: an implementation that follows the
+reference meets it within 1e-4 (relative for a frequency in Hz); one that realizes a stage
+differently replaces those checks with the comparison criteria of the registry's markdown section
+`comparison` and says so in its `Implementation.lean`.
 
 1. **R.** `next()` x3 from `s0`: 0xC28F90157BF12006, 0x5AD7617F2675B91B, 0xF75572E9262F72DC.
 2. **rand_signed** x5 from `s0`: -0.239997, -0.645151, -0.033852, -0.617785, -0.354011.
@@ -601,14 +737,24 @@ Unless stated, `sr = 48000`, R freshly set to `s0`, the voice sampled alone from
     draws, and the next value of R equals that of an unbounded reference.
 34. **Recorder tail:** a one-phrase session with sustain 1.25 adds exactly trunc(44100 * 2.25) =
     99225 tail frames; a session whose peak is 0.45 is written with gain 2.0.
-35. **Determinism:** two `--render` runs of one session, cycle count and rate write identical
-    files; rendering with block sizes 64 and 4096 gives identical samples.
+35. **Determinism** (within one implementation): two `--render` runs of one session, cycle count
+    and rate write identical files; running the engine in blocks of 64 and of 4096 frames gives
+    identical samples.
+36. **Onset record** (`--render … --onsets`): for a session whose first row is a phrase with root
+    `r` whose first subdivision is a kick at `hz` (`tuning.md`), with nothing turned on, the
+    phrase's first frame writes, in order: `kanun` r, `kanun` r * 0.5, one `bass` line per ladder
+    voice of 3.3.2 (r, r * 0.5, ... while at least 8 Hz), `crash` `400.000000`, `kick`
+    `40.000000`, `kanun` hz, `kanun` snap(r / 8), `kanun` snap(r / 4), `bass` r * 0.5; every `bus`
+    is `dry`. With a row `vcf kanun 800` before the phrase, the same lines appear and the `kanun`
+    lines have bus `kanun`. A snare's line has `freq_hz` `0.000000`. With 1024 voices sounding, a
+    new event writes no line. Two runs write identical files.
 
 ## Open questions
 
-- **Q1** Cross-implementation tolerance: bit-identity needs correctly rounded `sin`, `cos`,
-  `exp`, `pow`, `tanh`, `log2` in every language. Mandate them (for example a CORE-MATH port), or
-  keep the 1e-4 / 1e-3 tolerances of section 11?
+- **Q1** (resolved) Cross-implementation tolerance: renders are not bit-identical across
+  implementations; the exact items of section 11 agree exactly and every sample value is
+  comparable to the reference (registry markdown `comparison`). No correctly rounded math library
+  is mandated.
 - **Q2** G2 keeps upstream's halved ranges (`rand_unit` in [0, 0.5], `rand_signed` in [-1, 0]) so
   the live sound is preserved (left-only pans, one-sided noise, biased evolution). Fix them to
   [0, 1) and [-1, 1) as a deliberate change instead? Every test value that depends on R changes.

@@ -9,6 +9,12 @@ built is in `tuning.md`; the syntax and messages of the setting commands that cr
 (bpm, s, vcf, fx, vol, dry, nam, sym) are in `commands.md`; how notes and drums sound is in
 `synthesis.md`; the effect of a control on the signal path is in `signal-chain.md`, `nam.md`.
 
+Tiers (`README.md`): everything in this document is **exact**. In particular playback timing —
+which row plays, repeat and jump counting, and the frame at which every row, pass, note and drum
+hit starts at a given sample rate (4.1, 4.2, section 6) — agrees frame for frame between
+implementations, and so do the session and globals files byte for byte. How the voices started at
+those frames sound is **comparable** (`synthesis.md`, `signal-chain.md`).
+
 Messages are quoted without the terminal's prefix; a rejection is shown as `✗ <message>` and
 **changes nothing**: no row, no id, no remembered rhythm, no audio command (Requirements: "A
 rejected command changes nothing"). "No message" means the message line is cleared.
@@ -33,13 +39,14 @@ Every row has an **id** (an integer 0..4294967295, unique within the timeline) a
 | Effects | F | `fx` and its aliases | canonical fx text (`commands.md`) | applies the fx change |
 | Volume | L | `i`/`edit` with `vol` | `vol <v>` or `vol <bus> <v>` | sets vol or a bus vol on the audio side only |
 | Dry | D | `i`/`edit` with `dry` | `dry <percent>` | sets the dry mix on the audio side only |
-| NAM | N | `nam off/gain/input/load/pin/tone3000` | the canonical nam text (`nam.md`) | `nam off` disables, gain/input set, every model form enables |
+| NAM | N | `nam on/off/gain/input/load/pin/tone3000` | the canonical nam text (`nam.md` 1.2) | as `nam.md` 1.2: `nam off` disables, `nam on` and every model form enable, gain/input set |
 | Sympathetic | Y | `sym` and its aliases | canonical sym text (`commands.md`) | applies the sym change |
 | Stop | T | `stop` | `stop` | nothing during live playback; ends a cycle (section 6) |
 
-Typing `vol ...`, `dry ...` or `tuneto ...` alone changes the live setting and the globals file
-(section 9), never the timeline; only `i <id> vol ...` / `edit <id> vol ...` (and `dry`) make L and
-D rows. All other setting commands append a row **and** apply the setting immediately.
+Typing `vol ...`, `dry ...` or `tuneto ...` alone writes the globals file and then changes the
+live setting (section 9), never the timeline; only `i <id> vol ...` / `edit <id> vol ...` (and
+`dry`) make L and D rows. All other setting commands append a row **and** apply the setting
+immediately.
 
 The **display source** of a row (shown in the TUI and in the LLM view): the source, except for a
 phrase row with repeat > 1 whose source does not end in a word `r<digits>` (any case): then, if the
@@ -85,8 +92,9 @@ Integer syntax: an optional `-` or `+` sign and ASCII digits.
 ## 3. Structural edits
 
 Each edit first changes the App's timeline and then sends the audio side the matching command
-(Requirements: "Timeline first, audio second"). What the playing copy does is in the "playback"
-column; "the current row keeps playing" means the same row (by id) continues from where it is.
+(Requirements: "Timeline first, audio second"; how commands are sent: 5.7). What the playing copy
+does is in the "playback" column; "the current row keeps playing" means the same row (by id)
+continues from where it is.
 
 | Command | Effect on the timeline | Message | Playback |
 |---|---|---|---|
@@ -123,7 +131,7 @@ A jump may target any row kind, including another jump or itself. A failure targ
 
 A setting command appends its row and also sends the setting to the audio side at once, after the
 row: `bpm` sets the audio tempo immediately (which restarts the current phrase's bar at subdivision
-0, keeping its pass count, section 4.2), `s` the sustain, `vcf`/`fx`/`sym` apply the change, a
+0, keeping its pass count, section 4.4), `s` the sustain, `vcf`/`fx`/`sym` apply the change, a
 schedulable `nam` command is applied as `nam.md` says. The App's own live values (`bpm`, sustain,
 vcf, fx) follow the command; they are the base for the next relative change (`bpm +10`).
 
@@ -141,7 +149,9 @@ a negative ref inserts before that row; a negative ref out of range: `no phrase 
 Jump inserts check as 3.1 except that times 1 gives
 `jump ×1 is a no-op; insert a phrase/control line or use j <id> 2`. Values are validated as for the
 appending command (a `bpm` out of range is rejected with its message). Inserted rows are not applied
-immediately; they act when reached.
+immediately; they act when reached. The one exception is a `nam` row: after inserting it the App
+also applies its command at once, exactly as the typed command would (`nam.md` 1.2), and the row
+acts again whenever it is reached.
 
 Messages (pos is the 0-based index the row now has): phrase `inserted at <pos>`; jump none; bpm
 `inserted bpm at <pos>`; sustain `inserted sustain at <pos>`; vcf `inserted vcf at <pos>`; fx
@@ -165,9 +175,11 @@ for always) with the jump checks of 3.1 (times 1:
 `edited <id> → control`; nam as `nam.md` says.
 
 Playback: the playing copy of the row is replaced (its bar position restarts at subdivision 0, its
-pass count is kept). Editing a **phrase** additionally moves playback to the edited row at once:
-its pass count and subdivision become 0, a queued `z` target is dropped, and the published position
-(4.6) immediately shows that row at subdivision 0, pass 0, with next and exit unknown.
+pass count is kept). As for insert (3.3), the replaced row is not applied at once, except a `nam`
+row, whose command the App also applies at once (`nam.md` 1.2). Editing a **phrase** additionally
+moves playback to the edited row at once: its pass count and subdivision become 0, a queued `z`
+target is dropped, and the published position (4.6) immediately shows that row at subdivision 0,
+pass 0, with next and exit unknown.
 
 ### 3.5 Delete (`x`)
 
@@ -287,7 +299,7 @@ control or jump row; `synthesis.md`).
 | F change | applied to the current fx settings exactly as the live `fx` command would be (cabinet model included); an invalid result is ignored |
 | L `vol v` / `vol <bus> v` | the audio master volume / that bus volume = v (the App's live value and the globals file are untouched) |
 | D `dry p` | the audio dry mix = p % (live value untouched) |
-| N | `nam off`: NAM disabled; `nam gain g`: gain = clamp(g, 0, 100); `nam input x`: input route; any model form (`nam <name>`, `nam load`, `nam pin`, `nam tone3000`): NAM enabled |
+| N | as `nam.md` 1.2: `nam off`: NAM disabled; `nam on`: NAM enabled; `nam gain g`: gain = g; `nam input x`: input route; any model form (`nam <name>`, `nam load`, `nam pin`, `nam tone3000`): NAM enabled (playback never loads a model) |
 | Y | applied to the sympathetic strings as the live command |
 | T | nothing |
 
@@ -308,8 +320,7 @@ Then `exit = computed`, or `cur` when none; `next = exit` on the last pass of th
 
 ### 4.6 What is published to the App
 
-After each frame the audio side publishes, without blocking (atomics), for the TUI and the event
-log:
+After each frame the audio side publishes, without blocking (atomics), for the TUI:
 
 * the current index `cur` (whenever it changes, including during resolution);
 * the subdivision `k` and `passes`, whenever an event fires and when passes return to 0;
@@ -322,7 +333,9 @@ latency. The registry's playback events: **PhraseStart** `{entry_id, repeat}` wh
 subdivision-0 event fires (repeat = passes completed in this visit, 0-based; only `repeat = 0` is
 the PhraseStart milestone of 4.2); **JumpTaken** `{entry_id, target_id, pass}` and
 **JumpExhausted** `{entry_id, next_id}` (next_id = id of the row moved to) for each jump step of
-4.2; **ControlApplied** `{entry_id, control}` with the row's session letter.
+4.2; **ControlApplied** `{entry_id, control}` with the row's session letter. None of these is an
+event-log line: the audio callback never logs, and the event log holds only the messages of
+protocol `MaqamLive` (`eventlog.md`).
 
 ## 5. Sending the timeline to the audio side
 
@@ -337,12 +350,22 @@ rows again from row 0.
 
 ### 5.2 Resync
 
-A **resync** rebuilds the playing copy from the App's timeline, in this order: Clear (4.1 state
-emptied, voices silenced, counters and `queued` cleared); tempo, sustain, vcf bank and fx = the
-start settings; master volume, every bus volume and dry mix = the App's live values; `paused` = the
-App's paused flag; every row in order; current index 0 (when the timeline is not empty; that row at
-pass 0, subdivision 0). A resync happens when an audition ends (5.4) and after an LLM rollback
-(5.6).
+A **resync** rebuilds the playing copy from the App's timeline. The App sends exactly these audio
+commands (names of `commands.md` 1.1), in this order:
+
+1. `Clear`: the 4.1 state is emptied (rows dropped, voices silenced, jump counters and `queued`
+   cleared); volumes, dry, NAM and sympathetic settings are untouched;
+2. `SetBpm`, `SetSustain`, `SetVcfBank`, `SetFxSettings` with the start settings (5.1);
+3. `SetVol` with the App's live master volume;
+4. `SetBusVol` once per bus, in the order `all`, `mic`, `bass`, `kanun`, `drums`, `sym`, each with
+   the App's live volume of that bus (all six, whatever their values);
+5. `SetDry` with the App's live dry mix;
+6. `SetPaused` with the App's paused flag;
+7. one `AddPhrase` per row, in timeline order;
+8. `SetCurPhrase(0)` when the timeline is not empty (that row at pass 0, subdivision 0).
+
+A resync happens only when an accepted part ends an audition (5.4). (A load sends its own, longer
+sequence, 5.5; an LLM rollback sends nothing, 5.6.)
 
 ### 5.3 Pause, `z`, `start`
 
@@ -352,7 +375,7 @@ pass 0, subdivision 0). A resync happens when an audition ends (5.4) and after a
 * `z <ref>` / `z<ref>` (ref may be `start`): the row must exist (`no phrase id <ref>`); it becomes
   `queued`: when the current phrase completes its last pass, playback goes to that row instead of
   the following one. Message `next → phrase <id>`. A later `z <ref>` replaces it; a phrase edit, a
-  resume, Clear and resync drop it. Usage error: `usage: z [phrase-id]`.
+  resume and Clear (so also a resync and a load) drop it. Usage error: `usage: z [phrase-id]`.
 * `start` is `z start`: it queues the first row.
 * Recording (`m`, `m<N>`, `m <N>`) renders on a worker from a copy of the timeline (section 6) and
   never changes live playback or its position.
@@ -360,25 +383,47 @@ pass 0, subdivision 0). A resync happens when an audition ends (5.4) and after a
 ### 5.4 Audition
 
 `audition ...` (`tuning.md`, section 8) sets the App's paused flag to false and replaces the
-playing copy with a single audition row (not part of the timeline, not saved): Clear; tempo,
-sustain, vcf bank and fx = the App's live values; master volume and dry = live; unpaused; the
-audition row; index 0. It loops until the next command that is not `create`, `audition`, `help`
-(or `?`) or `ls`; before that command runs, a resync (5.2) restores the timeline and playback
-restarts at index 0.
+playing copy with a single audition row (not part of the timeline, not saved) by sending, in this
+order: `Clear`; `SetBpm`, `SetSustain`, `SetVcfBank`, `SetFxSettings` with the App's live values;
+`SetVol` and `SetDry` with the live master volume and dry (no `SetBusVol`: the audio side keeps
+its bus volumes); `SetPaused(false)`; `AddPhrase` with the audition row; `SetCurPhrase(0)`.
+
+The audition loops until a part is **accepted** that is not `create`, `audition`, `help` (or `?`)
+or `ls`. When such a part has passed all its checks, and before it sends anything of its own, the
+App sends a resync (5.2) of the timeline as it stood before that part: the timeline is restored
+and playback restarts at index 0; then the part's own audio commands follow. In the event
+log the resync's audio commands are that part's first `Phrase` lines (`eventlog.md` 4). A rejected
+part, a clock command, `save`, `load`, `m`, an LLM prompt and `q` leave the audition playing (they
+send no `Phrase`); a successful load ends it with its own sequence (5.5), and an LLM edit that is
+applied ends it with its first command, the resync being the first of its held commands, logged
+`Apply` (`services.md` 3.12).
 
 ### 5.5 Load
 
-After a successful load (section 7) the audio side receives: Clear; a session reset (NAM model
-removed, NAM disabled, gain 1, input stereo; sympathetic strings off and reset; vcf bank and fx
-defaults; dry 0); the start settings; master volume, bus volumes and dry = live values; unpaused;
-the NAM model commands the session's NAM rows produced (`nam.md`); every row in order; index 0.
+After a successful load (section 7) the App sends exactly these audio commands, in this order:
+
+1. `Clear` (as in 5.2);
+2. `ResetSessionState`: NAM model removed, NAM disabled, gain 1, input stereo; sympathetic strings
+   off and reset; vcf bank and fx defaults; dry 0;
+3. `SetBpm`, `SetSustain`, `SetVcfBank`, `SetFxSettings` with the start settings (5.1);
+4. `SetVol`, then `SetBusVol` for `all`, `mic`, `bass`, `kanun`, `drums`, `sym`, then `SetDry`,
+   with the App's live values (as 5.2 steps 3 to 5);
+5. `SetPaused(false)`;
+6. the NAM commands the session's NAM rows produce (`nam.md` 1.4), in the order `nam.md` gives;
+7. one `AddPhrase` per row, in timeline order;
+8. `SetCurPhrase(0)` (also for an empty timeline).
+
+In the event log each of these commands is one `Resync` line, in this order, after `Done` and
+before `Loaded` (`eventlog.md` 4). A failed load sends none.
 
 ### 5.6 LLM snapshot and rollback
 
 Before applying a batch of LLM-returned commands (`services.md`), the App takes a **snapshot**: the
 timeline, next id, the remembered rhythm, its bpm, sustain, vcf, fx, paused flag and the jins
-registry. If any command of the batch is rejected, the snapshot is restored and a resync (5.2)
-follows; playback restarts at index 0.
+registry. If any command of the batch is rejected, the snapshot is restored and nothing is sent to
+the audio side: the audio commands of the batch are held until every command of it has succeeded
+(`services.md` 3.12), so the engine never saw the edit, and playback continues where it is (no
+resync, no restart).
 
 The **score view** given to the LLM is one line per row, joined by newlines (empty timeline:
 `score is empty; time steps are sounding phrase repeat passes, not timeline rows`):
@@ -390,23 +435,120 @@ The **score view** given to the LLM is one line per row, joined by newlines (emp
 where time steps count phrase passes in row order from 0 (a phrase with repeat r covers `a..a+r-1`),
 ignoring jumps. Two spaces precede each `[`.
 
+### 5.7 Sending audio commands
+
+The App sends audio commands (the kinds of `commands.md` 1.1) to the audio callback over one
+bounded channel of **512** commands (Requirements markdown "bounds"). Every document that says the
+App "sends" a command means this:
+
+1. **The App never blocks on the channel.** It hands a command over with a non-blocking send.
+   When the channel is full, that command goes to the App's own **pending queue** (first in,
+   first out) instead.
+2. **Order.** While the pending queue is not empty, every newly issued command is appended to it,
+   never sent around it. The callback therefore receives every command in exactly the order the
+   App issued it.
+3. **Retry.** The App moves commands from the head of the pending queue into the channel, in
+   order, until the channel is full or the queue is empty, at every App tick (`terminal.md` 2.3)
+   and after executing each part of a line (`commands.md` 2).
+4. **Nothing is dropped.** No command is ever discarded, merged, coalesced or reordered, whatever
+   its kind; a later `Clear` does not cancel earlier commands, they are applied before it.
+5. **Bound.** The pending queue is allocated for 4096 + 64 commands: the largest burst one part
+   can issue, a load of 4096 rows (one `AddPhrase` each) with its other commands (fewer than 64,
+   5.5). Only a line whose parts together issue more before the callback drains the channel
+   (several loads in one line, or an audio device that has stalled) grows it; the App may
+   allocate, the callback never does (section 8).
+6. **The callback** takes commands only at the start of each callback, with non-blocking receives,
+   and applies every command then waiting in the channel, in order, before it renders the block
+   (`signal-chain.md` 7). A command therefore takes effect at the first frame of a block.
+7. **Event log.** A command counts as sent when the App issues it, into the channel or into the
+   pending queue; its line (`Phrase`, `Resync`, `Apply`, `NamModel`) is written then, inside the
+   interaction that issued it (`eventlog.md` 4), whenever the callback later receives it.
+8. **No device.** In command mode without an audio device (`terminal.md` 1.3) commands are issued
+   and logged as usual and then discarded instead of queued.
+9. **Offline.** `--render` and `--bench` drive the engine directly: every command of their
+   session load is applied before the first frame (`signal-chain.md` 6.5), with no channel bound.
+
+Observable consequence: a load of 4096 rows issues about 4120 commands. The first 512 enter the
+channel at once and the callback takes them within one audio period; each later App tick refills
+the drained channel with up to 512 more, so the whole timeline reaches the callback within ten App
+ticks — under half a second with the 40 ms UI wait of `terminal.md` 2.2 — while the UI keeps
+drawing and accepting keys. Until the last command has arrived the callback plays the rows it has
+(4.2 over the shorter timeline); the final `SetCurPhrase(0)` then restarts playback at row 0,
+pass 0, subdivision 0.
+
 ## 6. One cycle (recording and rendering)
 
-`m`, `m<N>` and the offline render (`--render ... --cycles <n>`) play **cycles**. One cycle is the
-list of phrase visits produced by this walk over a copy of the timeline, independent of live
-playback:
+A recording (`m`, `m<N>`, `services.md` 1) and the offline render (`--render … --cycles <N>`,
+`services.md` 2, `terminal.md` 1.1) both play **N cycles**. This section is the only definition of
+a cycle and of where N cycles end; there is no other notion (no "wrap" counting). It does not
+depend on live playback.
 
-1. Start with the start settings (5.1), no jump counters, `p = 0`, and an empty visit list.
-2. While the list has fewer than `512 * n + 1` visits: if `p >= n`, stop (no wrap-around). A jump
-   row acts as in 4.2 with its own counters, except that an exhausted jump without an existing
-   failure target goes to `p + 1`. A stop row ends the cycle. A B, S, V or F row updates the walk's
-   settings and goes to `p + 1`; other control rows just go to `p + 1`. A phrase row appends a visit
-   (the row, the walk's settings at that moment, and the jump counters) and goes to `p + 1`.
-3. Each visit plays the row's `repeat` passes.
+### 6.1 The walk
+
+One cycle is produced by this walk over a copy of the timeline's `n` rows `R[0..n)`:
+
+1. Start with the start settings (5.1), every jump counter 0, `p = 0`, and an empty list of
+   **steps**.
+2. Repeat while `p < n`, the cycle has fewer than `512 * n + 1` visits, and fewer than 10 000 000
+   steps have been taken (each repetition is one step and examines the row `R[p]`):
+   * a **jump** row is a *jump step*: it acts as in 4.2 with the walk's own counters, except that an
+     exhausted jump whose failure target is not given or does not exist goes to `p + 1` (no
+     wrap-around: `p = n` ends the walk);
+   * a **stop** row ends the cycle at once (it is not a step of the cycle's frames, 6.2);
+   * a B, S, V or F row is a *control step*: it updates the walk's settings (an invalid V or F
+     change is ignored) and goes to `p + 1`;
+   * every other control row (L, D, N, Y) is a *control step* that changes nothing in the walk and
+     goes to `p + 1`;
+   * a **phrase** row is a *visit*: it records the row, the walk's settings at that moment and a
+     snapshot of the jump counters, and goes to `p + 1`.
+3. Each visit plays the row's `repeat` passes. The cycle's **visits** are its visit steps in order.
+
+The caps end a cycle exactly like the end of the timeline: a walk that is still going after
+`512 * n + 1` visits or 10 000 000 steps simply stops there (a timeline ending in `j <id> always`
+is cut by the visit cap; one of jumps leading only to jumps by the step cap). Control rows above the
+first phrase are applied once by the start settings and again by the walk, as live playback
+does after a load (5.5); a relative V or F change there acts twice.
+
+### 6.2 The frames of N cycles
+
+As visits, N cycles are the cycle's visits N times over (every cycle identical; jump counters are
+not carried from one cycle to the next): that is what a recording plays. As frames of live
+playback, which a render plays, they are the following.
+
+The **length of one cycle** at sample rate `sr`, `Lc` frames, is the sum over the walk's steps,
+in order, of:
+
+* a visit of a phrase with `T` subdivisions and repeat `r` at the visit's bpm:
+  `r * max(round(D * T), 1)` frames, with `D = sr * 60 / (2 * bpm)` (4.1);
+* a control step (any kind, including N rows, which a render keeps as rows with no NAM effect):
+  1 frame (4.2 step 2.4);
+* a maximal run of `k` consecutive jump steps that is followed by a visit or a control step:
+  `floor(k / (n + 1))` frames, the silent frames of 4.2 step 2 (0 unless jumps lead to jumps more
+  than `n` times in a row); a run that ends the cycle: 0.
+
+These are exactly the frames live playback takes, from a load (5.5) at rate `sr`, to play the
+cycle's steps. **The frames of N cycles** are the first `F = N * Lc` frames (frames 0 to `F - 1`)
+of playback started as after a load at rate `sr`; N cycles end at frame `F`.
+
+* `--render` processes whole 64-frame blocks until it has produced at least `F` frames (no block
+  when `F = 0`): it stops at the end of the block in which the last cycle's frames end, and never
+  renders more than 600 seconds (`services.md` 2 owns the block size, the 600-second cap and the
+  output).
+* A recording plays the same N cycles: the recorder expands the visits of 6.1 N times into its
+  entries (`services.md` 1.4) and lays them out at its own rate with no control frames
+  (`services.md` 1.5).
+
+When the walk ends past the last row (or at a stop row that is the last row) with every jump
+counter back at 0, and the next cycle starts at the start tempo (a B row above the first phrase
+sets it, or the cycle ends at that tempo), live playback from frame `Lc` plays the same rows at the
+same frames as from frame 0, so the frames of N cycles are N plays of the cycle; every bundled
+session in `patches/` is such a timeline except `db.mq`, whose cycle the visit cap cuts. Otherwise
+(a cap, a stop row before the last row, a jump left counting, a tempo carried over) the later
+cycles' frames are whatever live playback plays next; `F` is the same.
 
 An empty timeline cannot be recorded: `nothing to record; add a phrase first, then run m again`; a
 cycle without visits: `no musical phrases to render; add a non-control phrase first, then run m again`
-(`services.md` owns rendering and these messages' context).
+(`services.md` owns recording and these messages' context).
 
 ## 7. Session files
 
@@ -419,7 +561,7 @@ cycle without visits: `no musical phrases to render; add a non-control phrase fi
 * `load <path>`: the path is the rest of the line, trimmed; none: `usage: load <path>`. Failure:
   `load failed: <reason>` with the reasons of 7.4–7.7, and then **nothing changes** (timeline,
   ids, registry, settings, NAM state, session path and playback stay as they were). Success: section
-  7.8.
+  7.5.
 
 ### 7.2 Writing MAQAM_SESSION_V3 (exact)
 
@@ -441,15 +583,41 @@ The file is UTF-8, lines end with LF (`\n`), the last line too, with no blank li
 | filter, effects, volume, dry, NAM, sympathetic | `V\|`, `F\|`, `L\|`, `D\|`, `N\|`, `Y\|` then `<id>\|<escaped source>` |
 | phrase | `P\|<id>\|<repeat>\|<escaped source>` |
 
-Times are written as stored (0 = always). Numbers in B and S records, and every number a row source
-contains (`commands.md`), are written as the shortest decimal string that reads back as the same
-value (binary64 for bpm and sustain; binary32 for the other settings), without exponent, without a
-trailing `.0` (120 is `120`, 1.5 is `1.5`, 0.9375 is `0.9375`, 120 × 1.1 is `132`). Escaping of
-sources: `\` becomes `\\`, then `|` becomes `\|`, then a newline becomes `\n`. Ids, targets and
-counts are plain decimal integers.
+Times are written as stored (0 = always). Numbers follow 7.2.1. Escaping of sources: `\` becomes
+`\\`, then `|` becomes `\|`, then a newline becomes `\n`.
 
 The live settings (vol, bus volumes, dry, tuneto) are never written. Loading and saving a session
 that was saved by this rule reproduces it byte for byte.
+
+#### 7.2.1 Numbers in records, row sources and the globals file
+
+Every number the App writes into a row source, a session record or the globals file is formatted
+from the value as it is stored, by the type it is stored in. SHORT64 and SHORT32 are the shortest
+decimal strings that read back as the same binary64 / binary32 value, FIXED(x, n) is `x` with
+exactly n decimals (`commands.md` 1.2): no exponent, no trailing `.0` (120 is `120`, 1.5 is `1.5`,
+0.9375 is `0.9375`, 120 × 1.1 is `132`, 100 × 1.1 is `110.00000000000001`). Writing a binary32
+value through binary64 (`0.10000000149011612` for 0.1) is wrong.
+
+| Field | Written in | Stored as | Written as |
+|---|---|---|---|
+| bpm | `B` record, `bpm <v>` source | binary64 | SHORT64 |
+| sustain | `S` record, `s <v>` source | binary64 | SHORT64 |
+| every vcf value-change token (cut, res, drive) | `V` source (VCFSRC, `commands.md` 9.1) | binary64 value change (Set, Add, Mul, Div, Tick) | VALSRC (`commands.md` 5.4): SHORT64 with its operator |
+| every fx value-change token (flanger, chorus, reverb, delay, cab mix) | `F` source (FXSRC, `commands.md` 9.2) | binary64 value change | VALSRC |
+| master volume | `L` source `vol <v>`; globals `vol <v>` | binary32 | SHORT32 |
+| bus volume | `L` source `vol <bus> <v>`; globals `vol <bus> <v>` | binary32 | SHORT32 |
+| dry | `D` source `dry <p>`; globals `dry <p>` | binary32 | SHORT32 |
+| sym decay, drive (gain), amount and the sends mic, kanun, bass, drums | `Y` source (SYMSRC, `commands.md` 9.3) | binary32 (plain values; sym has no value-change tokens) | SHORT32 |
+| sym harmony weight | `Y` source | binary32 | FIXED(w, 2), as SYMSRC writes it |
+| sym interval (`up`/`down`, harmony intervals) | `Y` source | binary64 ratio | its name, else FIXED(r, 5), as SYMSRC writes it |
+| nam gain | `N` source `nam gain <g>` | binary32 | SHORT32 |
+| TONE3000 tone id | `N` source | 64-bit unsigned | decimal |
+| ids, targets, failure targets, times, repeats | records | integers | decimal |
+| ratio terms `p`, `q` | `create` lines | 32-bit unsigned | decimal, always `p/q` |
+| tuning base | globals `tuneto <tok>` | a pitch | its source token (`tuning.md` 2.1) |
+
+A source the loader keeps verbatim (L and D records, 7.4) is kept as written; the table applies to
+every source the App builds.
 
 ### 7.3 Reading a file: common rules
 
@@ -479,9 +647,12 @@ Then each line, in order:
    its errors as `line <N>: <message>`). Not a create command after all: `expected create line`.
 2. `vol ` prefix: ignored (old files carried the live volume).
 3. First word `nam` (any case): a bare NAM line. It is parsed as the `nam` command (errors as
-   `line <N>: <message>`). If it is schedulable (`off`, `gain`, `input`, a model name, `load`,
-   `pin`, `tone3000`) it becomes an N row with a **legacy id** and its line text as source;
-   otherwise no row. What it does to the NAM model and the warnings it may leave are in `nam.md`.
+   `line <N>: <message>`). If it is schedulable (`on`, `off`, `gain`, `input`, a model name,
+   `load`, `pin`, `tone3000`) it becomes an N row with a **legacy id** and its canonical source
+   (`nam.md` 1.2). A utility command (`login`, `logout`, `ls`, `search`, `import`, `latency`) fails
+   the load:
+   `line <N>: NAM lines in .mq files can load, bypass, or set gain only; run import/search/list interactively`.
+   What the NAM rows do to the NAM model is in `nam.md` 1.4.
 4. A **plain control line**: starts with `bpm `, `s ` or `sus ` (case-sensitive), or its first word
    is (any case) one of `vcf filter filt cut cutoff res q drive drv`, or
    `fx flanger flange chorus choir reverb rev delay pingpong cab cabinet`, or `sym`. It gets a
@@ -506,7 +677,7 @@ Then each line, in order:
 | `F` | 3 | an fx command (`expected fx line`), applied to the running fx; source canonical |
 | `L` | 3 | `vol <v>` or `vol <bus> <v>` (`expected vol line`); source = field 3 verbatim |
 | `D` | 3 | a `dry` command (a parse error as `invalid dry control: <message>`; another command: `expected dry line`); source verbatim |
-| `N` | 3 | a `nam` command (`expected nam line`) that is schedulable (`NAM command cannot be scheduled`); source verbatim; its model effect: `nam.md` |
+| `N` | 3 | a `nam` command (`expected nam line`) that is schedulable (`NAM command cannot be scheduled`); source canonical (`nam.md` 1.2: a pin or tone3000 name sanitized); its model effect: `nam.md` 1.4 |
 | `Y` | 3 | a sym command (`expected sym line`); source canonical |
 | `V` | 5 to 8 | legacy filter record `V\|id\|[target\|]cut\|res\|drive[\|on\|off[\|wave]]`: with 6 or more fields field 3 is the target (`bad vcf target`), else the bank's current focus; then cutoff, resonance, drive as numbers (`bad vcf cutoff`, `bad vcf resonance`, `bad vcf drive`); with 7 or more fields, field 7 (any case) `on`/`true`/`1` or `off`/`false`/`0` (`bad vcf enabled flag`), else on; with 8 fields, field 8 a wave (`bad vcf wave`), else the target's current wave. Becomes a vcf row with canonical source |
 | `J` | 4 or 5 | target (`bad jump target`); with 5 fields field 4 is the failure target (`bad jump failure target`); times last (`bad jump times`). Targets are **not** checked against the file: dangling targets and times 1 load |
@@ -528,8 +699,16 @@ the file set, in file order, wherever the rows are (120 and 1.25 if none; V1: se
 fx = every filter and effects row applied in file order from the defaults; paused = false; the
 session path = the loaded path. It keeps the live volume, bus volumes, dry and tuning base. The
 command line, its history position and any open overlay are reset. The audio side is set up as in
-5.5. Message: `loaded session ← <path>`, unless the session leaves a NAM model to fetch or name, in
-which case `nam.md` gives the message.
+5.5.
+
+**The load message** (the one rule; `commands.md` and `nam.md` point here): `loaded session ←
+<path>` (`<path>` as typed, trimmed), followed, for each NAM detail the load produces, in the
+order `nam.md` 1.4 produces them, by `; ` and the detail's text without a leading `✗ `. When any
+NAM detail is a failure (`✗ NAM could not load …`), the whole message starts with `✗ `:
+`✗ loaded session ← <path>; NAM could not load …`. The session has loaded either way: the
+interaction ends with `Loaded` in the event log (`eventlog.md` 4), never `LoadFailed`, and nothing
+of the load is undone. Which NAM details exist and their texts are `nam.md`'s; a load without NAM
+details shows `loaded session ← <path>` alone.
 
 ### 7.6 Reading V2
 
@@ -595,20 +774,24 @@ Upstream grows these without limit; this specification requires the limits (Requ
 | jump times | 0 (always) or 1..10000 | `jump times <n> is too many; use at most 10000, or always` |
 | ids | 0..4294967295 | 2.1, 7.4 |
 | jump counters | one per jump row (at most 4096); a deleted jump row's counter is discarded, which is unobservable because ids are not reused before a Clear | cannot overflow |
-| one cycle | `512 * rows + 1` visits | the cycle ends (section 6) |
-| app-to-audio commands | 512 queued (Requirements) | `commands.md` |
+| one cycle | `512 * rows + 1` visits and 10 000 000 walk steps | the cycle ends there (6.1) |
+| app-to-audio channel | 512 commands (Requirements) | the rest wait, in order, in the App's pending queue (allocated for 4096 + 64); never blocks, never drops (5.7) |
 
 Every row and every playing structure fits in memory sized for 4096 rows before audio starts, so the
 audio side never allocates (Requirements: "The audio callback never blocks").
 
 ## 9. The globals file
 
-The live settings — master volume, the five bus volumes, dry, tuneto — are kept in the globals file,
-never in a session.
+The live settings — master volume, the six bus volumes (`all`, `mic`, `bass`, `kanun`, `drums`,
+`sym`), dry, tuneto — are kept in the globals file, never in a session.
 
 * Path: the value of the environment variable `MAQAM_GLOBALS_PATH` when it is set, else
   `.globals.ml` in the working directory.
-* Written (the whole file replaced) after every live `vol`, `vol <bus>`, `dry` and `tuneto` command:
+* Written (the whole file replaced) by every accepted live `vol`, `vol <bus>`, `dry` and `tuneto`
+  command, **before** the command changes anything: the App writes the file as it will be with
+  the new value, and only when the write has succeeded does it set the live value, send the audio
+  command (`SetVol`, `SetBusVol`, `SetDry`; none for `tuneto`) and show the command's message. The
+  file holds:
 
   ```
   vol <vol>
@@ -617,7 +800,7 @@ never in a session.
   tuneto <pitch token>   always (tuning.md 2.1; d at startup)
   ```
 
-  Numbers as in 7.2 (binary32 shortest: `vol 0.5`, `dry 25`). Example after `vol 0.5`,
+  Numbers as in 7.2.1 (SHORT32: `vol 0.5`, `dry 25`). Example after `vol 0.5`,
   `vol kanun 1.5`, `vol mic 1`, `dry 25%`, `tuneto c+5`:
 
   ```
@@ -627,9 +810,11 @@ never in a session.
   tuneto c+5
   ```
 
-  A write failure replaces the command's message with
+  If the write fails the command is **rejected** with
   `could not write <path>; check directory permissions, then try the command again: <system error>`
-  (the setting still takes effect).
+  and nothing changes: the live value, the audio side and the tuning base stay as they were, no
+  audio command is sent, and the event log ends the interaction with `Rejected` (`eventlog.md` 4).
+  The file on disk is whatever the failed write left; the next successful write replaces it.
 * Read once at startup, after the tuning base is set to 293.6648 and before audio starts. A missing
   file is not an error. Each line is trimmed; empty lines and `#` lines are skipped; each other line
   is parsed as a command and must be `vol <v>`, `vol <bus> <v>`, `dry <p>` or `tuneto <pitch>`
@@ -647,7 +832,7 @@ What the old specification and the Zig port left open, and what is now required:
 
 1. **Control rows cost a frame.** The registry says controls take no time; upstream applies one
    control per output frame and fires nothing in that frame, while jumps and stop rows take none.
-   Required exactly (4.2), so renders agree sample for sample.
+   Required exactly (4.2), so the frame at which every note starts agrees between implementations.
 2. **Jump arithmetic** with counters per jump id, the failure branch, `always`, times 1 from files,
    dangling targets (row 0) and dangling failure targets (next row): 4.2, 4.3.
 3. **A timeline of jumps that never reaches a row.** Upstream treats the stuck jump row as an empty
@@ -662,26 +847,54 @@ What the old specification and the Zig port left open, and what is now required:
 8. **Timeline F rows** did not switch the cabinet impulse upstream (only the live command and start
    settings did); required: an F row acts exactly like the live command (4.4).
 9. **Live bus volumes after load and resync.** Upstream restored only the master volume, so a
-   session's L rows could leave a bus volume changed after loading another session; required: all
-   live volumes and dry are restored (5.2, 5.5).
+   session's L rows could leave a bus volume changed after loading another session; required: a
+   resync and a load send `SetBusVol` for all six buses between `SetVol` and `SetDry` (5.2, 5.5).
+   Entering an audition still sends only `SetVol` and `SetDry` (5.4).
 10. **Atomic edits and loads.** Upstream consumed an id when an insert failed, updated the remembered
     rhythm before a failure, deleted the valid ids of `x 3 99` while reporting 99, and reset the jins
     registry (and NAM state) when a load failed. Required: a rejected command or failed load changes
     nothing (3.3, 3.5, 7.1).
 11. **`start` in messages.** Upstream printed the internal sentinel (-9223372036854775808) for
     `start` with an empty timeline; required: `no phrase id start` (2.2).
-12. **LLM rollback** now restores the jins registry too (5.6).
+12. **LLM rollback** now restores the jins registry too, and sends nothing to the audio side:
+    upstream applied each returned command live and resynced after a rollback; here the batch's
+    audio commands are held until every command has succeeded, so the engine never sees a
+    rolled-back edit (5.6, `services.md` 3.12).
 13. **V3 reading** is now exact: legacy bare lines inside V3, reserved and legacy ids, verbatim vs
     canonical sources per record, unescaping, the legacy 5..8-field V record, unchecked jump
     targets, the line numbering and every message (7.4).
 14. **V1 duplicate ids.** Upstream gave V1 control lines ids that could collide with explicit ids;
     required: legacy ids as in V3 and `duplicate id` for repeated explicit ids (7.7).
 15. **V2 `always` jumps** load as times 1 (upstream behavior, kept and stated, 7.6).
-16. **Number formatting** in records and the globals file is the shortest round-trip decimal (7.2).
+16. **Number formatting** in records, row sources and the globals file is fixed per field by its
+    stored type (7.2.1): binary64 shortest for bpm, sustain and every vcf/fx value-change token,
+    binary32 shortest for volumes, dry, sym values and nam gain (the old text said binary32 for
+    every setting but bpm and sustain, which does not match how vcf and fx changes are stored).
 17. **Bounds** (section 8) where upstream had none: 4096 rows (the Zig port's limit and message),
     repeats 20, jump times 10000, ids below 2^32.
-18. **One cycle** (section 6) is defined for recording and rendering, including the no-wrap rule and
-    the visit cap.
+18. **One cycle** (section 6) is the only definition for recording and rendering: the visit walk
+    with its no-wrap rule, the visit cap and the 10 000 000-step cap, and the frames of N cycles
+    (`F = N * Lc`). It replaces the earlier render stop rule that counted wraps from the last row to
+    the first: a second notion of a cycle beside the recorder's, which never fired for a timeline
+    ending in `j <id> always` (`patches/db.mq`).
+19. **The audio command channel never blocks the App.** Upstream sends on the 512-command channel
+    with a blocking send, so a load of more than about 500 rows froze the UI until the callback
+    drained it (and forever without a running callback). Required: a non-blocking send, the rest
+    in an ordered pending queue retried every tick, nothing dropped or reordered (5.7).
+20. **Globals written first.** Upstream changed the live setting and sent it to the audio, then
+    showed a failed write of the globals file as a `✗` message, so a command shown as an error had
+    changed the sound and the file disagreed with it. Required: write first; a failed write rejects
+    the command and changes nothing (9).
+21. **The load message** is one rule (7.5). Upstream either showed a NAM detail instead of the load
+    message or appended details after a `loaded session; ` prefix that no loader produced; a
+    failing NAM detail now marks the whole message with `✗ ` while the load itself stands. A bare
+    NAM utility line in a V3 file fails the load with its line number (upstream skipped it with a
+    warning that could replace the load message) (7.4).
+22. **Inserted and edited `nam` rows** also apply their command at once, as the typed command
+    would (3.3, 3.4, `nam.md` 1.2); every other inserted or edited row acts only when reached.
+23. **Leaving an audition** happens only on an accepted part, after its checks, and the resync is
+    that part's first audio commands (5.4); upstream resynced before executing, even for a part
+    that was then rejected, so a rejected command changed the audio.
 
 ## Conformance tests
 
@@ -760,13 +973,13 @@ has 4 subdivisions.
     `bpm out of range`; `P|1|1|bpm 120` → `expected phrase command`; `B|1` →
     `malformed V3 record`; `  MAQAM` → `line 2: missing id`; `L|1|vol 3` →
     `line 2: vol 3 out of range 0–2`; `D|1|vol 1` → `line 2: expected dry line`;
-    `create X 9/8` → `line 2: scale must include 1/1`; `P|1|1|d bayati 4444|extra` →
+    `create Xx 9/8` → `line 2: scale must include 1/1`; `P|1|1|d bayati 4444|extra` →
     `malformed V3 record`; header `HELLO` →
     `load failed: bad header (expected MAQAM_SESSION_V3, MAQAM_SESSION_V2, or MAQAM_SESSION_V1)`;
     an empty file → `load failed: empty file`; `P|1|25|d bayati` →
     `line 2: repeat 25 is too many; a phrase repeats at most r20 (use a jump for longer loops)`.
-17. A failed load changes nothing: with rows 0..2 and a custom jins `Q`, loading a file whose line 3
-    is bad leaves the three rows, `Q`, next id and the playing position unchanged.
+17. A failed load changes nothing: with rows 0..2 and a custom jins `Qq`, loading a file whose
+    line 3 is bad leaves the three rows, `Qq`, next id and the playing position unchanged.
 18. Accepted oddities: `J|1|99|1`, `J|2|99|0`, `P|3|0|d bayati 4444` loads: rows `j 99 1`,
     `j 99 always`, phrase with repeat 1; next id 4.
 19. `S|1|0.05`, `B|2|+20`, `B|3| 400 `, `P|4|1|d bayati 4444 r3`, `P|5|2|d rast 332 r7` loads with
@@ -819,3 +1032,79 @@ has 4 subdivisions.
 38. `MAQAM_GLOBALS_PATH=/x/g.ml` with `/x/g.ml` containing `tuneto a`: at startup `hz(d4)` is
     293.3333; with no such file and the variable unset, `.globals.ml` in the working directory is
     read, and its absence is not an error.
+39. Number formatting per field (7.2.1). Fresh: `bpm 100`, `bpm *1.1` (message
+    `BPM line → 110.00`), `i 0 vol 0.1`, `i 0 sym decay 0.9999`, `vcf cut 1000.0000001 res *1.1`,
+    `i 0 nam gain 0.3`, `save s.mq` writes, after the header:
+
+    ```
+    L|2|vol 0.1
+    Y|3|sym decay 0.9999
+    N|5|nam gain 0.3
+    B|0|100
+    B|1|110.00000000000001
+    V|4|vcf cut 1000.0000001 res *1.1
+    ```
+
+    (binary32 values written through binary64 would give `vol 0.10000000149011612`,
+    `sym decay 0.9998999834060669`, `nam gain 0.30000001192092896`; a binary32 cutoff would give
+    `cut 1000`). The NAM gain is 0.3 at once, before playback reaches row 5 (3.3).
+40. Globals written first. `MAQAM_GLOBALS_PATH=/nonexistent-dir/g.ml`: `vol 0.5` →
+    `✗ could not write /nonexistent-dir/g.ml; check directory permissions, then try the command again: <system error>`;
+    the live volume is still 1, no audio command was sent, and the event log has `Command`,
+    `Rejected`. `tuneto a` is rejected the same way and `hz(d4)` stays 293.6648; `dry 25` and
+    `vol kanun 1.5` likewise change nothing.
+41. Resync (5.2) and leaving an audition (5.4). Fresh: `d bayati 22`, `g hijaz 22`, then
+    `audition bayati` sends `Clear`, `SetBpm`, `SetSustain`, `SetVcfBank`, `SetFxSettings`,
+    `SetVol`, `SetDry`, `SetPaused`, `AddPhrase`, `SetCurPhrase` (10 `Phrase` lines, no
+    `SetBusVol`). Then `bpm 999` is rejected and the audition keeps playing (no `Phrase`); `save x.mq`
+    leaves it playing too. Then `bpm 100` is accepted: its `Phrase` lines are, in order, `Clear`,
+    `SetBpm`, `SetSustain`, `SetVcfBank`, `SetFxSettings`, `SetVol`, six `SetBusVol` (`all`, `mic`,
+    `bass`, `kanun`, `drums`, `sym`), `SetDry`, `SetPaused`, `AddPhrase` (entry 0), `AddPhrase`
+    (entry 1), `SetCurPhrase`, then its own `AddPhrase` (entry 2) and `SetBpm`; then `Shown`.
+42. Load sequence (5.5). `load patches/default.mq` (22 rows, no NAM row) logs `Session`,
+    `ReadOrWrite`, `Done`, then exactly 38 `Resync` lines (`Clear`, `ResetSessionState`, four start
+    settings, `SetVol`, six `SetBusVol`, `SetDry`, `SetPaused`, 22 `AddPhrase`, `SetCurPhrase`),
+    then `Loaded`; the message is `loaded session ← patches/default.mq`.
+43. The load message (7.5). A V3 file `s.mq` whose only row is `N|0|nam bad`, with
+    `{cache dir}/bad.nam` holding a file that is not a NAM model: the load succeeds (row 0 is in the
+    timeline, the event log ends with `Loaded`) and the message is
+    `✗ loaded session ← s.mq; NAM could not load <cache dir>/bad.nam: <err>; use a supported A1/A2 .nam file`.
+    A V3 file whose line 2 is `nam ls` →
+    `load failed: line 2: NAM lines in .mq files can load, bypass, or set gain only; run import/search/list interactively`,
+    and nothing changes.
+44. Cycles of `patches/db.mq` (6.1, 6.2). The walk applies the 12 control rows, then visits row 20
+    (`d bayati 422422`, 16 subdivisions, bpm 180) again and again: `J|27|20|0` (`j 20 always`)
+    sends it back every time, rows 21 to 25 are never reached, and the visit cap
+    `512 * 19 + 1 = 9729` ends the cycle after 19469 steps (12 control steps, 9729 visits, 9728
+    jump steps). At 8000 Hz, `D = 1333.33…`, a pass is `round(21333.33…) = 21333` frames and
+    `Lc = 12 + 9729 * 21333 = 207548769`; at 48000 Hz `Lc = 12 + 9729 * 128000 = 1245312012`. Both
+    are far over 600 seconds, so `--render patches/db.mq --cycles 1 --rate 8000 --wav o.wav` writes
+    exactly 4 800 000 frames (data size 19 200 000 bytes), and `--cycles 3` writes the same bytes.
+    `m` on db.mq is rejected with the `recording too long` message of `services.md` 1.2. No
+    implementation loops forever or waits for a wrap.
+45. Cycles of `patches/default.mq`: 60 visits (96 passes of 16 subdivisions at bpm 180) and 84
+    control steps, ending at the stop row. At 8000 Hz `Lc = 96 * 21333 + 84 = 2048052`;
+    `--cycles 2 --rate 8000` gives `F = 4096104` and writes 64 002 blocks, 4 096 128 frames. At
+    48000 Hz `Lc = 96 * 128000 + 84 = 12288084`; `--cycles 1 --rate 48000` writes 192 002 blocks,
+    12 288 128 frames.
+46. Control frames and the end of a cycle, `B|0|120`, `P|1|2|d bayati 22`, `J|2|1|2`,
+    `P|4|1|g hijaz 22`, `T|3|stop` at 48000 Hz (`D = 12000`, a pass 48000 frames): frame 0 is
+    row 0's control frame, row 1 plays frames 1 to 192000 (two visits of two passes), row 4 frames
+    192001 to 240000, the stop row takes no frame, and frame 240001 is row 0's control frame again:
+    `Lc = 240001`. `--cycles 2 --rate 48000` gives `F = 480002` and writes 7501 blocks, 480 064
+    frames. `m2` plays the cycle's three visits twice over, six visits (`services.md` 1.4).
+47. Silent frames inside a cycle, `J|0|1|3`, `J|1|0|3`, `P|2|1|d bayati 22` (trace notation, 4 Hz):
+    0:silent 1:2K/PS 2:2S 3:2K 4:2S/CW 5:silent 6:2K/PS …; the walk has a run of 6 jump steps
+    before its visit, `floor(6 / 4) = 1` silent frame, so `Lc = 5`.
+48. Only jumps, `J|1|2|0`, `J|2|1|0`: the walk stops at 10 000 000 steps with no visit and
+    `Lc = 0`; `--render … --cycles 4` writes a WAV with no frames (data size 0); `m` →
+    `✗ no musical phrases to render; add a non-control phrase first, then run m again`.
+49. Sending audio commands (5.7), with a callback test double that records what it receives. A V3
+    file of 4096 phrase rows: `load` returns at once (the UI keeps drawing), the event log has 4112
+    `Resync` lines, and within 10 App ticks the callback has received all 4112 commands in exactly
+    that order. With the callback stopped, 1000 typed `bpm` commands are accepted without blocking;
+    once it runs again it receives all 2000 of their commands (`AddPhrase`, `SetBpm` each), in
+    order, none lost.
+50. LLM rollback (5.6). While row 1 plays at pass 0, an LLM edit whose second command is rejected
+    restores the timeline, next id and registry; no audio command is sent (no `Apply`, no resync)
+    and row 1 keeps playing from where it was.

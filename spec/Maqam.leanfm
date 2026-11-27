@@ -1,24 +1,23 @@
 import LeanFM.Session.Syntax
 
-/-- maqam-live, reverse-engineered from upstream c80b35d (see book chapter "Reverse
-    engineering"). The Performer types command lines into the App (the TUI and main thread);
-    the App owns the authoritative timeline and sends AudioCmd values on a bounded channel
-    (512) to the Audio callback, which sequences, synthesizes and mixes in real time and never
-    answers on that channel: it publishes position and meters through atomics, which the App
-    reads every frame (Position). Recording, LLM requests, NAM downloads and TONE3000 login
-    each run on their own worker thread and answer the App on a bounded(1) channel, so the TUI
-    and the audio never wait for them. Disk is the working directory (sessions, .nam cache,
-    recordings); Ffmpeg is the external encoder; Llm is OpenAI or Anthropic; Web is any
-    http(s) host a NAM pin, a search or TONE3000 names. -/
+/-- maqam2's interactions, one session each. The Performer types a line into the App (the TUI
+    and main thread); each part of it (lines split on ';') is one interaction and one session of
+    this protocol, numbered by the App in the order the interactions start (spec/behavior/eventlog.md).
+    Interactions overlap in time: a recording, an LLM request or a NAM download runs on its own
+    worker thread while the Performer goes on typing, so the event log interleaves sessions, and
+    each session on its own follows this protocol. The App owns the authoritative timeline and
+    sends audio commands to the Audio callback on a bounded channel; the callback never answers on
+    it and never writes the log, so the App logs every message, including those it sends to Audio.
+    Disk is the working directory (sessions, the .nam cache, recordings); Ffmpeg the external
+    encoder; Llm OpenAI or Anthropic; Web any http(s) host a NAM pin, a search or TONE3000 names. -/
 structure Command where
   line : String
 
+/-- One audio command sent to the callback: its kind (spec/behavior/commands.md 1.1) and the
+    timeline row it adds, changes or removes, if any. -/
 structure Phrase where
-  id : Nat
-  source : String
-
-structure Audio where
   kind : String
+  entry_id : Option Nat
 
 structure Saved where
   path : String
@@ -35,115 +34,126 @@ structure Fetch where
   name : String
 
 protocol MaqamLive (Performer, App, Audio, Recorder, Ffmpeg, Llm, Web, Disk) {
-  loop Live {
+  choice {
+    -- a command: the App updates its timeline first, then tells the audio
+    c: Command from Performer to App;
     choice {
-      -- a timeline edit: the App updates its timeline first, then tells the audio
-      c: Command from Performer to App;
-      choice {
-        sessions { Phrase from App to Audio; Position from Audio to App; }
-        Shown from App to Performer cause c;
-        continue Live;
-      } or {
-        Rejected from App to Performer cause c;
-        continue Live;
-      }
+      sessions { Phrase from App to Audio; }
+      Shown from App to Performer cause c;
     } or {
-      -- save or load a session: MAQAM_SESSION_V3 text in the working directory
-      s: Session from Performer to App;
-      w: ReadOrWrite from App to Disk cause s;
+      Rejected from App to Performer cause c;
+    }
+  } or {
+    -- save or load a session: MAQAM_SESSION_V3 text in the working directory
+    s: Session from Performer to App;
+    w: ReadOrWrite from App to Disk cause s;
+    choice {
+      Done from Disk to App cause w;
       choice {
-        Done from Disk to App cause w;
         sessions { Resync from App to Audio; }
         Loaded from App to Performer cause s;
-        continue Live;
       } or {
-        Failed from Disk to App cause w;
+        SessionSaved from App to Performer cause s;
+      } or {
+        -- the text was read but does not parse: nothing changes
         LoadFailed from App to Performer cause s;
-        continue Live;
       }
     } or {
-      -- record: an offline render on a worker thread, encoded by ffmpeg
-      m: Record from Performer to App;
-      r: Render from App to Recorder cause m;
+      Failed from Disk to App cause w;
+      LoadFailed from App to Performer cause s;
+    }
+  } or {
+    -- record: an offline render on a worker thread, encoded by ffmpeg
+    m: Record from Performer to App;
+    r: Render from App to Recorder cause m;
+    choice {
+      e: Encode from Recorder to Ffmpeg cause r;
       choice {
-        e: Encode from Recorder to Ffmpeg cause r;
+        Encoded from Ffmpeg to Recorder cause e;
+        mp: WriteMp4 from Recorder to Disk cause r;
         choice {
-          Encoded from Ffmpeg to Recorder cause e;
-          mp: WriteMp4 from Recorder to Disk cause r;
           Written from Disk to Recorder cause mp;
           Saved from Recorder to App cause r;
           RecordDone from App to Performer cause m;
-          continue Live;
         } or {
-          EncodeFailed from Ffmpeg to Recorder cause e;
+          -- the rename into place fails: the staged file is removed
+          WriteFailed from Disk to Recorder cause mp;
           RenderFailed from Recorder to App cause r;
           RecordFailed from App to Performer cause m;
-          continue Live;
         }
       } or {
-        -- the render fails before ffmpeg starts (ffmpeg missing, too long, nothing to play)
+        EncodeFailed from Ffmpeg to Recorder cause e;
         RenderFailed from Recorder to App cause r;
         RecordFailed from App to Performer cause m;
-        continue Live;
       }
     } or {
-      -- an LLM edit: commands come back as a tool call, are checked, then applied or rolled back
-      p: Prompt from Performer to App;
-      q: Ask from App to Llm cause p;
+      -- the render fails before ffmpeg starts
+      RenderFailed from Recorder to App cause r;
+      RecordFailed from App to Performer cause m;
+    }
+  } or {
+    -- an LLM edit: commands come back as a tool call, are checked, then applied or rolled back
+    p: Prompt from Performer to App;
+    q: Ask from App to Llm cause p;
+    choice {
+      Commands from Llm to App cause q;
       choice {
-        Commands from Llm to App cause q;
+        sessions { Apply from App to Audio; }
+        Applied from App to Performer cause p;
+      } or {
+        RolledBack from App to Performer cause p;
+      }
+    } or {
+      Answer from Llm to App cause q;
+      Explained from App to Performer cause p;
+    } or {
+      LlmFailed from Llm to App cause q;
+      AskFailed from App to Performer cause p;
+    }
+  } or {
+    -- a NAM capture: downloaded into the cache, then loaded on the live input (or only cached)
+    n: Fetch from Performer to App;
+    -- the timeline row a typed nam pin or nam tone3000 adds
+    sessions { Phrase from App to Audio; }
+    g: Download from App to Web cause n;
+    choice {
+      Model from Web to App cause g;
+      k: CacheWrite from App to Disk cause n;
+      choice {
+        Cached from Disk to App cause k;
         choice {
-          sessions { Apply from App to Audio; }
-          Applied from App to Performer cause p;
-          continue Live;
+          sessions { NamModel from App to Audio; }
+          NamLoaded from App to Performer cause n;
         } or {
-          RolledBack from App to Performer cause p;
-          continue Live;
+          -- nam import: cached, not loaded
+          NamCached from App to Performer cause n;
         }
       } or {
-        Answer from Llm to App cause q;
-        Explained from App to Performer cause p;
-        continue Live;
-      } or {
-        LlmFailed from Llm to App cause q;
-        AskFailed from App to Performer cause p;
-        continue Live;
-      }
-    } or {
-      -- a NAM capture: downloaded into the cache, then loaded on the live input
-      n: Fetch from Performer to App;
-      g: Download from App to Web cause n;
-      choice {
-        Model from Web to App cause g;
-        k: CacheWrite from App to Disk cause n;
-        Cached from Disk to App cause k;
-        sessions { NamModel from App to Audio; }
-        NamLoaded from App to Performer cause n;
-        continue Live;
-      } or {
-        DownloadFailed from Web to App cause g;
+        CacheFailed from Disk to App cause k;
         NamFailed from App to Performer cause n;
-        continue Live;
       }
     } or {
-      Quit from Performer to App;
-      sessions { Stop from App to Audio; }
+      DownloadFailed from Web to App cause g;
+      NamFailed from App to Performer cause n;
     }
+  } or {
+    Quit from Performer to App;
+    sessions { Stop from App to Audio; }
   }
 }
 
 /- The requirements over MaqamLive that convert to CTL, each decided by LeanFM (session_ctl), none
    vacuous. They hold under LeanFM's default assumptions: messages arrive in order, none is lost
-   and no thread crashes. The live loop runs until the performer quits, so "is answered" is the
-   weak form: no stop before the answer. The sorry entries are claims about values, files,
+   and no thread crashes. Each is about one interaction (one session); "is answered" is the weak
+   form: no stop before the answer. The sorry entries are claims about values, files,
    blocking or failures (spec/Requirements.lean), which are not message order. -/
 requirements {
   "The live app follows MaqamLive" => MaqamLive;
-  "Timeline first, audio second" => MaqamLive ⊨ (precedes (on Command) (on Phrase));
+  "Timeline first, audio second" => MaqamLive ⊨ (precedes (or (on Command) (on Fetch)) (on Phrase));
   "After a command is shown, the audio gets no phrase until the next command" => MaqamLive ⊨ (stronglyImplies (on Shown) (allUnless (not (on Phrase)) (on Command)));
   "A rejected command changes nothing" => MaqamLive ⊨ (stronglyImplies (on Rejected) (allUnless (not (on Phrase)) (on Command)));
   "Every command is answered" => MaqamLive ⊨ (stronglyImplies (on Command) (allUnless (not stop) (or (on Shown) (on Rejected))));
-  "Every save or load is answered" => MaqamLive ⊨ (stronglyImplies (on Session) (allUnless (not stop) (or (on Loaded) (on LoadFailed))));
+  "Every save or load is answered" => MaqamLive ⊨ (stronglyImplies (on Session) (allUnless (not stop) (or (on Loaded) (on SessionSaved) (on LoadFailed))));
   "The audio resyncs only after the disk succeeds" => MaqamLive ⊨ (precedes (on Done) (on Resync));
   "A failed load leaves the audio alone" => MaqamLive ⊨ (stronglyImplies (on LoadFailed) (allUnless (not (on Resync)) (on Session)));
   "Every recording is answered" => MaqamLive ⊨ (stronglyImplies (on Record) (allUnless (not stop) (or (on RecordDone) (on RecordFailed))));
@@ -152,10 +162,11 @@ requirements {
   "LLM commands are checked before any is applied" => MaqamLive ⊨ (precedes (on Commands) (on Apply));
   "Returned LLM commands are applied or rolled back" => MaqamLive ⊨ (stronglyImplies (on Commands) (allUnless (not stop) (or (on Applied) (on RolledBack))));
   "A rolled-back LLM edit applies nothing" => MaqamLive ⊨ (stronglyImplies (on RolledBack) (allUnless (not (on Apply)) (on Prompt)));
-  "Every NAM fetch is answered" => MaqamLive ⊨ (stronglyImplies (on Fetch) (allUnless (not stop) (or (on NamLoaded) (on NamFailed))));
+  "Every NAM fetch is answered" => MaqamLive ⊨ (stronglyImplies (on Fetch) (allUnless (not stop) (or (on NamLoaded) (on NamCached) (on NamFailed))));
   "A download is cached before it is loaded" => MaqamLive ⊨ (precedes (on Cached) (on NamModel));
   "Quit stops the audio" => MaqamLive ⊨ (stronglyImplies (on Quit) (inevitably (on Stop)));
-  "The app stops only after Quit" => MaqamLive ⊨ (precedes (on Quit) stop);
+  "Only Quit stops the audio" => MaqamLive ⊨ (precedes (on Quit) (on Stop));
+  "A save never touches the audio" => MaqamLive ⊨ (stronglyImplies (on SessionSaved) (never (on Resync)));
   -- values of the timeline, the tuning and the session text, not message order
   "Entry ids are stable" => sorry;
   "Jump passes" => sorry;
@@ -166,6 +177,7 @@ requirements {
   -- files on disk and samples written
   "A failed recording leaves no partial mp4" => sorry;
   "Renders are deterministic" => sorry;
+  "Renders are comparable" => sorry;
   "Cache writes stay in the cache" => sorry;
   "Secrets stay out of files, scores and prompts" => sorry;
   -- blocking and crashing are not messages of MaqamLive

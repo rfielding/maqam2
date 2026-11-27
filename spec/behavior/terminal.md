@@ -11,6 +11,12 @@ The UI is specified in terms of terminal cells, colors and escape sequences, so 
 implementation can draw it with nothing but a POSIX terminal. Wording such as "row", "column" and
 "cell" refers to the terminal's character grid; row 0 is the top row and column 0 the leftmost.
 
+Tiers (`README.md`). Exact: the command line, exit codes, stderr and stdout texts, the hooks'
+outputs (`--render`, `--onsets`, `--bench`), the keys and what they do, Tab completion. The cells
+of the TUI (their characters, colors and attributes) are normative; the escape sequences named
+here are one way to produce them and are free. The carpet and the recording's HUD (section 5) are
+free: this document gives the reference, compared by eye.
+
 ## 0. Conventions
 
 - **Colors** are 24-bit RGB written `(r,g,b)`; they are emitted as SGR truecolor sequences
@@ -61,18 +67,32 @@ device (if any) is asked for the same size, clamped to its own range (`signal-ch
 ### 1.1 `--render`
 
 ```
-maqam-live --render <session.mq> --cycles <n> --rate <hz> --wav <out.wav>
+maqam-live --render <session.mq> --cycles <n> --rate <hz> --wav <out.wav> [--onsets <path>]
 ```
 
 The argument after `--render` is the session path. The rest come in `<flag> <value>` pairs in any
-order; the allowed flags are exactly `--cycles`, `--rate`, `--wav`, each required once (a repeated
-flag: the first occurrence wins). `--cycles` and `--rate` are positive decimal integers, `--wav`
-a non-empty path. The render reads the session, renders it offline without opening any audio
-device or the terminal, writes a 32-bit float mono WAV and exits 0. It produces the same samples
-on every run (`signal-chain.md` and `synthesis.md` fix the samples; `timeline.md` fixes what one
-cycle is). With `MAQAM_EVENT_LOG` set, the render logs the session load it performs exactly as
-the App logs a `load` (protocol MaqamLive: Session, ReadOrWrite, Done or Failed, a Resync per
-timeline entry, Loaded or LoadFailed).
+order; the allowed flags are exactly `--cycles`, `--rate`, `--wav`, each required once, and
+`--onsets`, optional (a repeated flag: the first occurrence wins). `--cycles` and `--rate` are
+positive decimal integers, `--wav` and `--onsets` non-empty paths. The render reads the session,
+renders exactly the frames of n cycles as `timeline.md` 6.2 defines them, rounded up to whole
+64-frame blocks and at most 600 s (`services.md` 2.3 owns the stop rule; there is no other), without
+opening any audio device or the terminal, writes a 32-bit float mono WAV and exits 0. Within one
+implementation it produces the same samples on every run; between implementations the frame count
+is exact and the samples are comparable (`synthesis.md`, `signal-chain.md`). With
+`MAQAM_EVENT_LOG` set, the render logs only its session load, as session 1 of the Session branch
+(`eventlog.md`).
+
+**`--onsets <path>`** writes, besides the WAV, the onset record: the exact-tier record of the
+render's timing and pitch, one JSON line per voice spawned in the rendered frames, in spawn order.
+`synthesis.md` 3.4 owns the record: which voices write a line, their order and the members
+`frame`, `voice` (`kanun`, `bass`, `kick`, `snare`, `crash`, `phrase-change-tom`), `bus` (`bass`,
+`kanun`, `drums` or `dry`) and `freq_hz` (six decimals, `{:.6}` of section 0; `0.000000` for a
+snare). Example line, the first of a session that starts with a `d` phrase and turns nothing on:
+`{"frame":"0","voice":"kanun","bus":"dry","freq_hz":"293.664800"}`. The file is created or
+truncated before the first frame and holds nothing else; with no voice spawned it is empty.
+Implementations compare it exactly: the same lines in the same order, `frame`, `voice` and `bus`
+equal, `freq_hz` equal to 1e-6 relative (`0.000000` exactly). It cannot be written:
+`maqam-live: could not write <path>: <reason>`, exit 1.
 
 ### 1.2 `--bench`
 
@@ -85,12 +105,16 @@ Same pairing rule; allowed flags `--seconds`, `--frames`, `--rate` (required) an
 `--rate` are positive integers (the comparison between implementations uses `--frames 64 --rate
 48000`). The bench runs the live audio path against a null device and prints one JSON line on
 stdout, then exits 0; its timing rules, the JSON fields and the period log are defined in the
-registry's "Observable hooks" section and in `signal-chain.md`. The JSON line is the only stdout
-output.
+registry's "Observable hooks" section and in `signal-chain.md`. Its live input and what it
+applies once after loading the session are the bench input of `signal-chain.md` 6.5 (an
+82.4069 Hz sine, through the `--nam` capture when one is given; then `sym on` and `reverb on`, as
+typed commands). The JSON line is the only stdout output. With `MAQAM_EVENT_LOG` set, the
+bench logs its session load as session 1 of the Session branch (`eventlog.md`).
 
 ### 1.3 Command mode
 
-The remaining arguments are split into commands on arguments that are exactly `--`: consecutive
+`services.md` 5 owns command mode; this section restates it, and where the two differ
+`services.md` wins. The remaining arguments are split into commands on arguments that are exactly `--`: consecutive
 non-`--` arguments are joined with single spaces into one command; empty groups (leading,
 trailing or doubled `--`) produce no command. Example: `d bayati 4444 -- -- m --` gives the two
 commands `d bayati 4444` and `m`. An argument such as `--foo` that is not exactly `--` is part of
@@ -102,14 +126,16 @@ Command mode then:
    `audio output unavailable (<reason>); continuing command mode without live playback` and
    `to hear live playback, run maqam-live in an environment with an audio device`, and continues
    with no device (commands meant for the audio engine are discarded).
-2. Creates the App exactly as the TUI does (section 2, steps 3-4), including loading the globals.
+2. Creates the App exactly as the TUI does (2.1, step 4), including loading the globals.
 3. For each command in order: writes `> <command>` to stderr, executes it as if typed and Enter
-   pressed (`commands.md`), runs one App tick (2.3), then writes the App's current message, if
-   any, to stderr. The message is whatever the App holds after the command; a command that sets
-   none leaves the previous one (initially `? for help`), which is printed again.
+   pressed (`commands.md`); if it started an LLM request, ticks every 100 ms until the request
+   has completed and its result has been handled (`services.md` 5.3); runs one App tick (2.3);
+   then writes the App's current message, if any, to stderr. The message is whatever the App
+   holds after the command; a command that sets none leaves the previous one (initially
+   `? for help`), which is printed again; a command that clears it prints nothing.
 4. While a recording (`m`) is still running, ticks every 100 ms until it finishes; then one more
-   tick. Command mode waits for nothing else (an LLM request or a NAM download still in flight
-   when the commands end is abandoned).
+   tick. Command mode waits for nothing else: a NAM download, a TONE3000 login or a NAM search
+   still in flight when the commands end is abandoned.
 5. Writes to **stdout** the path of the last finished recording, if there is one, otherwise the
    App's current message, if any; then exits 0. `q`/`quit` in command mode sets the quit flag,
    which command mode ignores.
@@ -119,10 +145,12 @@ Command mode then:
 | Variable | Effect |
 |---|---|
 | `NO_COLOR` | Ignored; the UI is always in color |
-| `MAQAM_EVENT_LOG` | Path of the event log (registry "Observable hooks"); unset, nothing is written |
+| `MAQAM_EVENT_LOG` | Path of the event log (`eventlog.md`); unset, nothing is written |
 | `MAQAM_GLOBALS_PATH` | Path of the globals file; default `.globals.ml` in the working directory |
 | `MAQAM_NAM_CACHE_DIR` | NAM capture cache (`nam.md`) |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | LLM providers (`services.md`) |
+| `MAQAM_OFFLINE`, `MAQAM_TONE3000_AUTH_FILE`, `TONE3000_ACCESS_TOKEN`, `TONE3000_CLIENT_ID`, `TONE3000_PUBLISHABLE_KEY` | The network seam and TONE3000 (`nam.md` 4, 5) |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `CLAUDE_API_KEY`, `OPENAI_MODEL`, `ANTHROPIC_MODEL` | LLM providers (`services.md` 3.3) |
+| `TMPDIR` | Where a recording stages its temporary files (`services.md` 1.6) |
 
 ### 1.5 Exit codes and messages
 
@@ -132,13 +160,15 @@ Command mode then:
 | TUI: no audio output device, or it cannot be opened | stderr | `Error: <reason>` (`<reason>` is `no audio output device` when there is none) | 1 |
 | TUI: the terminal cannot be put in raw mode or drawn | stderr | `Error: <reason>` (after restoring the terminal) | 1 |
 | Command mode, whatever the commands did | stdout / stderr | 1.3 | 0 |
-| Hook usage wrong: unknown flag, flag without value, missing required flag, value not a positive number, `--seconds` not in (0, 600] | stderr | the usage line of the hook, exactly the synopsis above prefixed with `usage: ` and with `--frames 64 --rate 48000` written literally for the bench: `usage: maqam-live --render <session.mq> --cycles <n> --rate <hz> --wav <out.wav>` / `usage: maqam-live --bench <session.mq> --seconds <s> --frames 64 --rate 48000 [--nam <capture.nam>] [--period-log <path>]` | 2 |
-| Hook: session file unreadable | stderr | `maqam-live: could not read <path>: <reason>` | 1 |
-| Render: session does not load | stderr | `maqam-live: could not load <path>: <message>` (the load message of `timeline.md`) | 1 |
-| Render: WAV cannot be written | stderr | `maqam-live: could not write <path>: <reason>` | 1 |
+| Hook usage wrong: unknown flag, flag without value, missing required flag, value not a positive number, `--seconds` not in (0, 600] | stderr | the usage line of the hook, exactly the synopsis above prefixed with `usage: ` and with `--frames 64 --rate 48000` written literally for the bench: `usage: maqam-live --render <session.mq> --cycles <n> --rate <hz> --wav <out.wav> [--onsets <path>]` / `usage: maqam-live --bench <session.mq> --seconds <s> --frames 64 --rate 48000 [--nam <capture.nam>] [--period-log <path>]` | 2 |
+| Hook: session file cannot be opened or read | stderr | `maqam-live: could not read <path>: <reason>` | 1 |
+| Hook: session read but does not load | stderr | `maqam-live: could not load <path>: <message>`, where `<message>` is `timeline.md`'s load error text without its `load failed: ` prefix (example: `maqam-live: could not load s.mq: line 3: duplicate id 0`) | 1 |
+| Render: WAV or onsets file cannot be written | stderr | `maqam-live: could not write <path>: <reason>` (the path of the file that failed) | 1 |
 | Bench: period log cannot be written | stderr | `maqam-live: cannot write <path>: <reason>` | 1 |
 
-`<reason>` texts come from the operating system and are not fixed.
+`<path>` is the path as given on the command line. `<reason>` texts come from the operating
+system and are not fixed, nor is a `<message>` that `timeline.md` itself takes from the system (a
+file that is not valid UTF-8).
 
 ## 2. Startup and shutdown
 
@@ -209,7 +239,7 @@ editing, no signal characters, so Ctrl-C arrives as a byte; no CR/NL translation
 output; 8-bit characters), then write `ESC[?1049h` (alternate screen). The first frame clears the
 screen. Mouse reporting, bracketed paste, focus events and keyboard enhancement are not enabled.
 
-While running, the hardware cursor is shown and placed on the input cursor cell (3.6) after every
+While running, the hardware cursor is shown and placed on the input cursor cell (3.5) after every
 frame in which the main screen is drawn, and hidden (`ESC[?25l`) during frames that show an
 overlay.
 
@@ -343,8 +373,10 @@ for any other jump (t = times).
 - body: `{src:<28}` (the phrase's display source, `timeline.md`: its source text with ` r<N>`
   appended when the repeat is above 1 and the text does not already end in `r<digits>`; a
   trailing bare `r` is replaced by `r<N>`), state color, not bold; then one space (INACTIVE_GRAY);
-  then the rhythm, one cell per subdivision, `X` for the first subdivision of each rhythm group
-  and `.` for the others (`4444` -> `X...X...X...X...`, `332` -> `X..X..X.`), state color, the
+  then the rhythm, one cell per subdivision, `X` for a kick and `.` for a snare (`tuning.md` 4.4:
+  the first subdivision of a group of 2 or more is a kick; every other subdivision, and the only
+  one of a group of 1, is a snare; `4444` -> `X...X...X...X...`, `332` -> `X..X..X.`, `211` ->
+  `X...`), state color, the
   current subdivision of the playing row bold and underlined; then, if the phrase has ratios, two
   spaces and the ratios of each jins joined by ` | `, each jins written as its ratios `p/q`
   separated by single spaces (`tuning.md`), in DIM.
@@ -450,7 +482,8 @@ BG, not wrapped (lines are clipped at the right border), scrolled up by the over
    and surrounding whitespace removed, ACCENT bold underlined; a line starting `- ` is DIM; any
    other line is default (ACCENT, not bold).
 5. An empty line.
-6. The **language reference** (Appendix A), line by line: a line ending in `:` is ACCENT bold
+6. The **language reference**, `commands.md` Appendix A (its single copy, also part of the LLM
+   system prompt, `services.md` 3.4), line by line: a line ending in `:` is ACCENT bold
    underlined; a line starting with `- `, `  - ` or `  note:` is DIM; others default.
 
 **Jins registry** (opened by the command `ls`). Lines:
@@ -589,7 +622,8 @@ Left, Right, Home, End and Tab do not end browsing.
 
 Tab tries four completers in order; the first that *applies* acts, and the rest are not tried.
 Byte offsets below are into the input; "words" are maximal runs of non-whitespace. After any
-completer replaces the input, the cursor moves to the end of the input.
+completer replaces the input, the cursor moves to the end of the input. `commands.md` 12 specifies
+the same completers; where the two differ, `commands.md` wins.
 
 **1. Edit row.** Applies when the input's words are exactly `edit` and one more word that parses
 as a signed integer. The id is resolved (`timeline.md`: n >= 0 means id n; -k means the k-th row
@@ -633,9 +667,10 @@ is a target, append its canonical name (call the next index i = 2, else i = 1).
   target); if nothing matches the completer does not apply. Result: the words joined by spaces plus
   a trailing space.
 - Otherwise walk the *before* tokens from index i: a token whose key names a parameter appends
-  that parameter's canonical name (the `=value` part is not kept), marks it used, and, when the
-  token has no `=` and the following token is neither a parameter nor a target, also appends that
-  following token verbatim and skips it; any other token is appended verbatim. Then: if the key of
+  that parameter's canonical name, marks it used, and: when the token has an `=`, its `=value`
+  part is kept (`name=value` is appended instead of the name: `cutoff=800` becomes `cut=800`);
+  when it has none and the following token is neither a parameter nor a target, that following
+  token is also appended verbatim and skipped. Any other token is appended verbatim. Then: if the key of
   *current* names a parameter, append its name; else append the first unused value-taking parameter
   whose name or alias starts with *current* (non-empty); else if *current* is empty, the first
   unused value-taking parameter; in these cases the result gets a trailing space. Otherwise, if the
@@ -663,7 +698,7 @@ hint; "first" is the first parameter):
   0..512; drums (drum, kick, kicks) 0..512; on, off (no value).
 - `nam` (no aliases, no targets); first `load`.
   Parameters: load, units `name/path/url`; import (pull), units `path/url/name`; ls (list), no
-  value; gain (drive) 0..8; off, no value.
+  value; gain (drive) 0..100; off, no value.
 
 Because `cut`, `res`, `q`, `drive`, `drv` are both aliases of `vcf` and names or aliases of its
 parameters, a lone `q` followed by Tab is read as `vcf` with the parameter `res` already given: the
@@ -703,18 +738,20 @@ If no completer applies, Tab does nothing.
 
 The carpet is not shown in the TUI. It is the background of every recording made with `m`
 (`services.md` owns the recording: its audio, timing sequence, file names and the ffmpeg
-invocation); this section fixes the pictures and the overlays drawn from the score. All images
-are 1280 x 720 pixels, 8-bit RGB, written as binary PPM (`P6\n1280 720\n255\n` then rows top to
-bottom). Pixel-exact agreement with other implementations is not required (the video is lossy),
-but the geometry, colors and drawing order below are normative: a conforming picture differs from
-the reference by at most one pixel in position and two levels per channel at any feature.
+invocation); this section is the reference for the pictures and the overlays drawn from the
+score. All images are 1280 x 720 pixels, 8-bit RGB, written as binary PPM (`P6\n1280 720\n255\n`
+then rows top to bottom); that format is exact. The pixels are free tier (`README.md`): an
+implementation may draw them with its own primitives, and its pictures are compared with the
+reference by eye, not by value (the video is lossy). The geometry, colors and drawing order below
+are what the reference draws and what a viewer should recognize.
 
 ### 5.1 Score geometry
 
 - The *weave score* takes the musical phrase rows of the timeline in order (jump and control
   rows contribute nothing). Each phrase contributes one tick per subdivision of its rhythm groups
   as entered (`4444` gives 16 ticks, `332332` gives 16; repeats and jumps add none). A tick is a
-  *kick* when it is the first of its group. Ticks are numbered globally 0..N-1 in order.
+  *kick* when it is the first of its group (the carpet's own term: a group of 1 counts, unlike the
+  drum kick of `tuning.md` 4.4). Ticks are numbered globally 0..N-1 in order.
 - Angles are fractions of a turn, `t` in [0,1): `t = 0` is straight up from the centre
   C = (640, 360) and t grows clockwise. `point(r, t) = (640 + r cos a, 360 + r sin a)` with
   `a = (t - 0.25) * 2π`; `angle(x, y) = (atan2(y - 360, x - 640) / 2π + 1.25) mod 1`.
@@ -879,8 +916,9 @@ placed in the lower half (y 360..719), black keyed out (similarity 0.04, blend 0
 
 ### 5.7 The HUD text
 
-**Owner:** `services.md` 1.8 (`maqam-live.ass`) is normative for the HUD, byte for byte; this
-section is its summary in terms of what the viewer sees, and where the two differ `services.md` wins.
+**Owner:** `services.md` 1.8 (`maqam-live.ass`) is the reference for the HUD (free tier, compared
+by eye); this section is its summary in terms of what the viewer sees, and where the two differ
+`services.md` wins.
 
 The HUD is subtitle text at a 1280 x 720 canvas. Styles: *Line*, monospace (DejaVu Sans Mono),
 24 px, bold, primary black, top-left aligned, margins 20 (left), 20 (right), 10 (vertical);
@@ -928,7 +966,7 @@ this document fixes.
    headings are underlined (SGR 4).
 6. **Help text.** Upstream embeds its README at build time; the Zig port omits it. Rule: the help
    overlay shows `docs/help.md` (a shared document of this specification) and the language
-   reference of Appendix A, in the format of 3.8.
+   reference of `commands.md` Appendix A, in the format of 3.8.
 7. **Terminal restoration.** Upstream restores the terminal only on a normal quit (an error or a
    panic leaves raw mode and the alternate screen). Rule: restore on every exit path (2.4).
 8. **Output during the TUI.** Upstream prints `Requested buffer size: ...` on stdout and audio
@@ -948,7 +986,9 @@ this document fixes.
 15. **Label box clamp.** Upstream panics when a label is wider than 1132 px (its clamp bounds
     cross); rule: the lower bound wins (5.5).
 16. **Hook usage and exit codes** (1.1, 1.2, 1.5) are not in upstream; they follow the registry's
-    hooks and the earlier port's usage texts.
+    hooks and the earlier port's usage texts. `--onsets` (1.1) is new: it makes the timing and
+    pitch of a render comparable exactly while its samples are only comparable. The load failure
+    text is `timeline.md`'s without its `load failed: ` prefix, so a hook says it once.
 17. **Unused upstream modules.** `renderer.rs` and `source_background.rs` are compiled but nothing
     calls them; `osc.rs`, `midi.rs`, `camera.rs` and `take.rs` are not even compiled into the
     binary (not declared as modules). They specify nothing. `record.rs` delegates to
@@ -994,7 +1034,8 @@ and nothing playing (cur = 0, plays = 0, next and exit = none).
     `vcf mic cut `; `"vcf wave s" Tab` -> `vcf wave sin `; `"nam " Tab` -> `nam load `; then `Tab` ->
     message `nam load <value name/path/url|+n|-n|+nt>`; `"q" Tab` -> input unchanged, message
     `vcf res <0..0.98|+n|-n|+nt>`; `"sym de" Tab` -> `sym decay `; `"sym d" Tab` -> `sym drums decay `
-    (targets are tried before parameters).
+    (targets are tried before parameters); `"vcf cut=800 res 0.5 " Tab` -> `vcf cut=800 res 0.5 drive `
+    (the `=value` is kept); `"nam gain " Tab` -> input unchanged, message `nam gain <0..100|+n|-n|+nt>`.
 13. **Edit completion**: timeline with row id 3 = phrase `d bayati 4444`, repeat 2: `"edit 3" Tab`
     -> `edit 3 d bayati 4444 r2`; `"edit 9" Tab` -> message `✗ no phrase id 9`; with 4 rows,
     `"edit -5" Tab` -> `✗ no phrase id -5`.
@@ -1008,7 +1049,8 @@ and nothing playing (cur = 0, plays = 0, next and exit = none).
     0), playing row 1 with plays 0 and repeat 1, sub 2, upcoming jump row 2: S = 10; row 0 is
     `•  0: · ` + lane `    ` + `[settings] bpm 180`; row 1 starts `•  1: ▶ ┌──>[1/1]      g hijaz 4444`
     with `┌──>` in (95,125,230) and the `X...X...X...X...` third character bold underlined; row 2 is
-    `•  2: · ●   [1/4]      j 1 4` with `●` in (70,150,255).
+    `•  2: · ●   [1/4]      j 1 4` with `●` in (70,150,255). A phrase row `d rast 211` shows the
+    rhythm `X...` (the two groups of 1 are snares).
 17. **Missing target**: a lone row `0: j 7 2` shows `•  0: ▶ [1/2]      j 7 2  [missing target]` with
     the source in (255,80,80).
 18. **Progress bar**: W = 40, recording at 50 %: row P is `  ◉ rendering [=========>        ]  50%`;
@@ -1021,10 +1063,12 @@ and nothing playing (cur = 0, plays = 0, next and exit = none).
 22. **Command split**: arguments `d bayati 4444 -- -- m --` run exactly `d bayati 4444` then `m`.
 23. **bufsize**: `--bufsize=abc` writes `Failed to parse: invalid digit found in string` to stderr
     and uses 64; `--bufsize= 128 ` uses 128; `--bufsize=-1` reports `invalid digit found in string`.
-24. **Hook usage**: `maqam-live --render s.mq --cycles 0 --rate 48000 --wav o.wav` and
-    `maqam-live --render s.mq --cycles 1` and `maqam-live --bench s.mq --seconds 2 --speed 2` each
-    print their usage line on stderr and exit 2; `--bench s.mq --seconds 601 --frames 64 --rate 48000`
-    exits 2.
+24. **Hook usage**: `maqam-live --render s.mq --cycles 0 --rate 48000 --wav o.wav`,
+    `maqam-live --render s.mq --cycles 1`, `maqam-live --render s.mq --cycles 1 --rate 48000 --wav o.wav --onsets`
+    and `maqam-live --bench s.mq --seconds 2 --speed 2` each print their usage line on stderr and
+    exit 2 (the render's is
+    `usage: maqam-live --render <session.mq> --cycles <n> --rate <hz> --wav <out.wav> [--onsets <path>]`);
+    `--bench s.mq --seconds 601 --frames 64 --rate 48000` exits 2.
 25. **Jins color**: the key `1/1` gives h = (2166136261 * 16777619 mod 2^32) XOR 0x31, and so on per
     byte; the color is computed by 3.8 (an implementation's test checks its function against
     three keys computed by hand from that definition).
@@ -1032,86 +1076,24 @@ and nothing playing (cur = 0, plays = 0, next and exit = none).
     position is point(214, 1/12) = (640 + 214 sin(30°), 360 - 214 cos(30°)) = (747.0, 174.7).
 27. **Label title**: source `d bayati, a hijaz 332` gives `D BAYATI+A HIJAZ`; `d rast 4444` gives
     `D`; ratios of bayati `1/1 12/11 32/27 4/3 3/2` give the line `12/11 32/27 4/3 3/2`.
+28. **Render load failure**: `s.mq` holding `MAQAM_SESSION_V3`, `P|0|1|d bayati 4444`,
+    `P|0|1|d rast 332`: `maqam-live --render s.mq --cycles 1 --rate 48000 --wav o.wav` writes
+    exactly `maqam-live: could not load s.mq: line 3: duplicate id 0` to stderr, writes no WAV and
+    exits 1. A missing `s.mq` gives `maqam-live: could not read s.mq: <reason>` and exit 1.
+29. **Onsets**: `s.mq` holding `MAQAM_SESSION_V3`, `P|0|1|d rast 22` (rhythm 2 2: kick, snare,
+    kick, snare; one subdivision is 12 000 frames at bpm 120 and 48 kHz):
+    `--render s.mq --cycles 1 --rate 48000 --wav o.wav --onsets o.jsonl` writes a WAV of 48 000
+    frames and 26 onset lines: 14 with `"frame":"0"` (the two phrase-start melody voices, the six
+    sub-bass ladder voices, the crash and the five kick-event voices, in the order of
+    `synthesis.md` 3.3), 3 with `"frame":"12000"` (snare event), 5 with `"frame":"24000"` (kick
+    event) and 4 with `"frame":"36000"` (the LoopWarning kick, then the snare event's three
+    voices); every `bus` is `dry` (no VCF is on). The first line is
+    `{"frame":"0","voice":"kanun","bus":"dry","freq_hz":"293.664800"}` (`.globals.ml` is not read,
+    so the base is the startup 293.6648, `tuning.md` 2.5); each snare line has `"freq_hz":"0.000000"`.
+    Two implementations give the same 26 lines.
 
 ## Appendix A. Language reference
 
-The help overlay's last part is this text, exactly (lines are shown here inside a code block;
-the block markers are not part of it). The same text is part of the LLM system prompt
-(`services.md`).
-
-```
-maqam-live command language reference
-
-Core rule: use only this command language; do not invent English aliases.
-
-Patterns:
-- `<root> <jins> [rhythm]`: add a phrase using one jins or Western mode; roots are c d e f g a b with optional + or -, e.g. b-; jins/modes include bayati, hijaz, rast, kurd, saba, ajam, nahawand, major, minor, dorian, phrygian, lydian, mixolydian, aeolian, locrian, diminished; rhythm is a run of group lengths such as 4444 or 332332; there is no time signature setting; express time signatures and meter by grouping rhythm chunks; for 7/8 use 43, 34, 223, or similar groupings; 4433 is two 7/8 bars
-- `<root> <jins>, <root> <jins> [rhythm]`: add a phrase that changes jins inside the phrase; use this for compact turnarounds and mixed modal phrases
-- `<phrase> r<N>`: repeat a phrase locally before moving to the next timeline row; prefer repeats over many duplicated phrase rows; when the user asks for N bars of one phrase, use r<N>; 16 bars in 7/8 is usually `<root> <jins> 43 r16`; if using a two-bar grouping like 4433, use r8
-- `j <success-id> [else <fail-id>] <times|always>`: jump back or forward to an existing timeline id; use jumps only to restart a multi-row section after its intended duration; do not use a jump where one phrase repeat like r16 expresses the requested bars; jump times count passes through the jump row, not phrase rows and not bars; for a restart after 16 bars, count 16 steps in time, not 16 phrase rows; count time bars from rhythm group totals and phrase repeats, then place one jump at that point; a jump with times 1 is a no-op; do not generate `j <id> 1`; `else <id>` replaces fall-through with an explicit failure address when the counter exhausts; keep generated scores readable in about a dozen timeline rows
-- `i <id> <command>`: insert a phrase or control command before an existing id; the current timeline id may be used as the insertion point
-- `edit <id> <command>`: replace an existing timeline row; tab completion after edit id should offer the row's current command
-- `x <id> [id ...]`: delete one or more timeline rows
-- `up <id> | down <id> | rot | stop`: move rows, rotate the timeline, or insert a stop line
-- `bpm <20..400>`: add a tempo control line; write `bpm 180`, never `set tempo 180`
-- `s <0.05..10> | sus <0.05..10>`: add a sustain control line in seconds
-- `sym on | sym off`: turn sympathetic resonators on or off; if the user says `add in sympathetics`, make the edit; do not merely explain it; a useful default is `sym on` followed by `sym decay 0.999 drive 2 kanun 0.5 bass 0.5`
-- `sym decay <0.9..0.99999> drive <0..512>`: set global sympathetic decay and drive on one control line; `sym gain <0..512>` is accepted as an alias for drive; decay 0.999 is typical; drive practical edit values are usually 0.5..8; drive values above 16 are extreme unless the user explicitly asks
-- `sym decay <n> drive <n> kanun <n> bass <n>`: set multiple sympathetic parameters on a compressed global line; only mentioned values change; omitted values keep their current value
-- `sym up <interval> | sym down <interval> | sym interval <ratio>`: transpose sympathetic resonator target strings; named intervals include second, third, fourth, fifth, sixth, seventh, and octave; named intervals use ideal ratios: minor-third=6/5, major-third=5/4, fourth=4/3, fifth=3/2, octave=2/1; generic third means minor-third; use major-third when the harmony needs 5/4; explicit ratios like `sym interval 3/2` are accepted
-- `sym harmony <interval> [weight] [interval weight ...]`: combine multiple sympathetic target harmonies with weighted energy; example: `sym harmony root third fourth octave`; example with explicit split: `sym harmony root 0.50 third 0.25 fifth 0.25`; default behavior is equivalent to `sym harmony root 1.0`; weights are normalized to a total energy of 1.0 before retuning
-- `sym <all|mic|kanun|bass|drums> decay <n> drive <n> amount <n>`: set one sympathetic partition independently; amount/source sends have hard range 0..512; practical amount/source send values are usually 0..4
-- `vcf off | vcf <all|mic|bass|kanun|drums|sym> off`: turn all VCFs off or turn one VCF partition off
-- `vcf <target> cut <10..22000> res <0..0.98> drive <0.1..12> wave <sin|tri|squ|saw|mic>`: set one VCF partition with named parameters; only mentioned values change; omitted values keep their current value; instrument targets default wave to their own source; vcf all ignores wave and filters the final outgoing mix
-- `flanger on/off | flanger rate <0.01..8> depth <0..1> delay <0.1..10> feedback <-0.95..0.95> mix <0..1>`: turn the post-amp flanger on or off and edit modulation parameters; named parameters may be combined on one line
-- `chorus on/off | chorus rate <0.01..8> depth <0..1> delay <5..35> mix <0..1>`: turn the post-amp chorus on or off and edit modulation parameters; named parameters may be combined on one line
-- `reverb on/off | reverb mix <0..1> decay <0..0.98>`: turn reverb on or off and edit reverb parameters; named parameters may be combined on one line
-- `delay on/off | delay time <0.01..2> feedback <0..0.95> mix <0..1>`: turn ping-pong delay on or off and edit delay parameters; `pingpong` is accepted as an alias for delay
-- `cab <vintage|modern|open> [mix <0..1>] | cab off`: apply a portable cabinet impulse response after the live NAM amp; vintage is a warm 4x12, modern is a tight 4x12, and open is an open-back 1x12
-- `fx off`: turn all effects and the cabinet stage off
-- `nam login | nam logout | nam tone3000 ID as name | nam pin URL as name | nam import FILENAME.nam [as name] | nam input left|right|stereo | nam latency left|right | nam search <query> | nam <name|FILENAME.nam|URL> | nam load <name|FILENAME.nam|URL> | nam ls | nam off | nam gain <0..100>`: cache, load, list, or bypass Neural Amp Modeler A1/A2 captures on live mic input; `nam pin URL as name` writes an unambiguous downloadable dependency into the loaded .mq file; `nam login` opens TONE3000 OAuth in a browser while the TUI keeps running; `nam logout` forgets it; do not invent fake NAM paths; use a real local .nam file or URL; import a capture once, then load it later by cached name; `nam ls` browses cached captures plus .nam files in the current directory; `nam search Fender clean A2` searches for real capture pages and direct .nam links; use `vcf mic` to filter the modeled input bus or `vcf all` to filter the final mix
-- `create <Name> <ratios...> | delete <Name>`: create or delete a custom jins; ratios use forms like 1/1 9/8 5/4
-
-Nouns:
-- `vcf`: voltage-controlled filter lines; each target can have its own partition, and vcf all filters the final outgoing mix (aliases: filter, filt, cut, cutoff, res, q, drive, drv)
-  targets: all (aliases: mix, master), mic (aliases: input, live), bass (aliases: sub, subbass), kanun (aliases: qanun, melody), drums (aliases: drum, kick, kicks), sym (aliases: tanbura, tambura, sympathetics)
-  first parameter for completion: `cut`
-  parameters:
-  - `cut` (aliases: cutoff, freq, frequency): filter cutoff frequency; range 10..22000 Hz; typical 700..4000 for audible sweeps
-  - `res` (aliases: q, reso, resonance): filter resonance; range 0..0.98; typical 0.2..0.75; values near 0.98 can ring sharply
-  - `drive` (aliases: drv): filter input drive; range 0.1..12; typical 1..4
-  - `wave` (aliases: wav, shape): VCO/source waveform used by instrument VCFs; values sin|tri|squ|saw|mic; typical target instrument defaults to its own source; vcf all ignores wave because it filters the final outgoing mix
-  - `off`: turn the selected VCF off
-  note: named parameters may be combined on one line; omitted values keep their current value
-  note: instrument targets default wave to their own source, so `vcf mic ... wave mic` is redundant
-  note: relative values like cut=+100, res=-0.1, drive=*1.5, and tick values like cut=+2t are accepted
-- `sym`: sympathetic resonator lines partitioned by all, mic, kanun, bass, and drums (aliases: sympathetics, tanbura, tambura)
-  targets: all (aliases: mix, master), mic (aliases: input, live), kanun (aliases: qanun, melody), bass (aliases: sub, subbass), drums (aliases: drum, kick, kicks)
-  first parameter for completion: `decay`
-  parameters:
-  - `decay`: sympathetic string decay time; range 0.9..0.99999; typical 0.999; higher values ring longer
-  - `drive` (aliases: gain): sympathetic resonator excitation drive; range 0..512; typical 0.5..8; default is 2; values above 16 are extreme unless the user explicitly asks
-  - `amount` (aliases: amt, level, send): source send amount into a target sympathetic partition; range 0..512; typical 0..4; hard range is wide for sound design; ordinary edits should stay small
-  - `up` (aliases: interval, transpose): multiply sympathetic resonator target strings upward by an ideal interval ratio; values unison|second|third|fourth|fifth|sixth|seventh|octave; range 0.25..4 ratio; typical third, fourth, fifth, octave; `sym down <interval>` uses the reciprocal interval; `sym harmony root third fourth octave` combines weighted target intervals; explicit ratios are accepted, e.g. `sym interval 3/2`; third and sixth quality matters; use minor-third/major-third or minor-sixth/major-sixth
-  - `mic` (aliases: input, live): mic source send amount; range 0..512; typical 0..4
-  - `kanun` (aliases: qanun, melody): kanun source send amount; range 0..512; typical 0..4
-  - `bass` (aliases: sub, subbass): bass source send amount; range 0..512; typical 0..4
-  - `drums` (aliases: drum, kick, kicks): drum source send amount; range 0..512; typical 0..4
-  - `on`: turn sympathetics on
-  - `off`: turn sympathetics off
-  note: named parameters may be combined on one line; omitted values keep their current value
-  note: partitioned lines let mic have different decay, drive, and amount from kanun, bass, or drums
-  note: `gain` is accepted as an alias for `drive`, but prefer `drive` when generating commands
-- `nam`: live mic-input Neural Amp Modeler A1/A2 amp stage
-  first parameter for completion: `load`
-  parameters:
-  - `load`: load a cached NAM capture name, .nam file path, or URL for live mic input name/path/url; typical nam metallica; the `load` word is optional; `nam metallica` and `nam load metallica` are accepted; use `nam import FILENAME.nam as name` before loading by cached name; URL loads download into the local cache first and show progress
-  - `import` (aliases: pull): copy or download a .nam file into the local NAM capture cache path/url/name; typical nam import https://example.com/amp.nam as amp; without `as name`, the cache name is derived from the file name or URL; by default captures are cached in ./.nam, which is created automatically; URL imports show a progress meter while downloading
-  - `ls` (aliases: list): list cached NAM captures and .nam files in the current directory
-  - `gain` (aliases: drive): input gain before the NAM model; range 0..8; typical 0.5..2; use this to control how hard the amp model is driven
-  - `off`: bypass the live input NAM model
-  note: NAM is live input state and is not saved in .mq files
-  note: the chain is mic input -> NAM -> cabinet IR -> vcf mic or vcf all -> output
-  note: cached captures live under ./.nam unless MAQAM_NAM_CACHE_DIR is set
-  note: NAM models have an expected sample rate; set the audio device to that rate if the model sounds wrong
-```
+The help overlay's last part (3.8, item 6) is the language reference of `commands.md` Appendix A,
+exactly, line by line. That appendix is its single copy; the LLM system prompt (`services.md` 3.4)
+uses the same text. Nothing in this document restates it.

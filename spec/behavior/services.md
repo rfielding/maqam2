@@ -6,12 +6,20 @@ DSP of voices, filters, effects and clipping is defined in `synthesis.md` and `s
 this document says exactly which of those stages each service runs and in which order. Command
 syntax in general is `commands.md`; timeline semantics (rows, ids, jumps, control rows, cycles)
 are `timeline.md`; the TUI (where messages and the recording progress bar appear) is
-`terminal.md`; NAM commands, the NAM cache and TONE3000 are `nam.md`.
+`terminal.md`; NAM commands, the NAM cache and TONE3000 are `nam.md`; the event log is
+`eventlog.md`.
+
+Tiers (`README.md`). Exact: messages, the recorder's file names, staging, rename and cleanup, the
+WAV headers and frame counts, ffmpeg's arguments, HTTP requests, MIDI bytes, command mode's
+output, the `--render` length. Comparable: the samples of the recorder's mix (1.5, a reference
+algorithm) and of `--render` (`synthesis.md`, `signal-chain.md`). Free: the pictures and text the
+video shows, that is the still layers, the subtitles and the filter graph (1.7 to 1.9 are the
+reference, compared by eye).
 
 Conventions:
 
 - A **message** is the one-line (or multi-line, for LLM answers) status text the App shows in the
-  terminal's message area (`terminal.md`) and prints in command mode (section 4). Messages are
+  terminal's message area (`terminal.md`) and prints in command mode (section 5). Messages are
   quoted exactly; `{x}` marks a substituted value. A message that begins with `✗ ` (U+2717 and a
   space) is an error message. Every error string in this document that is shown "as `✗ {e}`" is
   prefixed that way when shown.
@@ -82,6 +90,8 @@ a resync (`timeline.md`).
 ### 1.4 Expanding one cycle
 
 The recorder expands one cycle of the timeline into a list of **occurrences** without playing it.
+This is the walk of `timeline.md` 6, which owns what a cycle is (where the two differ,
+`timeline.md` wins), with the bookkeeping the recorder needs (generations, `arrived`, snapshots).
 State: row index `cur` = 0; a jump counter per jump row id, all 0; current bpm, sustain, VCF bank,
 FX settings = the start settings; a VCF generation and an FX generation, both 0; `arrived` = none.
 Repeat, at most 10 000 000 steps (then stop expanding) and while fewer than
@@ -113,6 +123,14 @@ occurrence's settings; `arrived` is kept only on play 0. The **tail sustain** is
 the last occurrence of the cycle.
 
 ### 1.5 The recorder's mix loop
+
+This is a reference algorithm (comparable tier, `README.md`; `synthesis.md` 10 describes the same
+recorder from the voices' side). Exact: the entries, their order, every bar length, the frame at
+which each event fires and which voices it spawns, the tail length and so the WAV's frame count.
+Comparable: the samples, which an implementation may compute with any algorithm and precision that
+keeps the order of stages below and stays comparable to the reference by the criteria of the
+registry's markdown section `comparison`. Within one implementation a recording's audio is the
+same on every run.
 
 The recorder has its own mix loop at a fixed sample rate SR = 44100 Hz. It does not use the live
 engine. It renders no sympathetic strings, no NAM, no live input or mic signal, no cabinet, no
@@ -156,7 +174,7 @@ For each entry in sequence order:
 4. After the bar: `evolve_bar(bar, last = true)` on the recorder's copy of this phrase
    (`synthesis.md`); the next play of the phrase uses the evolved bar.
 
-**Mix one frame** (L, R are f32):
+**Mix one frame** (L, R are f32 in the reference):
 
 1. Remove finished voices.
 2. If no voice is left: reset all six filters; if any effect is active (flanger, chorus, reverb
@@ -233,11 +251,13 @@ highlights** (drawn boxes, 1.9); a waveform of the audio (`showwaves`, cline mod
 
 The pixel content of the three still layers is derived from the timeline (the carpet design of
 `docs/carpet-renderer.md` and `docs/carpet-target.md`: a dark woven field, the score ring, a
-Hilbert border, phrase labels with ratios, the centre Gosper curve, jump arcs). Their pixels are specified
-in `terminal.md` 5 (score geometry, drawing primitives, the background and the two overlay images,
-label boxes, composition), which is normative for them. Black (0, 0, 0) pixels of the two overlays
-are transparent after keying, so an all-black overlay is invisible. The geometry below is restated
-here because it appears in the filter graph and the subtitles; it must agree with `terminal.md` 5.1.
+Hilbert border, phrase labels with ratios, the centre Gosper curve, jump arcs). `terminal.md` 5 is
+the reference for their pixels (score geometry, drawing primitives, the background and the two
+overlay images, label boxes, composition); they are free tier, compared with the reference by eye.
+The file format (binary PPM, 1280 × 720, the three file names) is exact. Black (0, 0, 0) pixels of
+the two overlays are transparent after keying, so an all-black overlay is invisible. The geometry
+below is restated here because it appears in the filter graph and the subtitles; it agrees with
+`terminal.md` 5.1.
 
 **Ring geometry** (all in f32). Centre (CX, CY) = (640, 360). `point(r, t)`: a = (t − 0.25) × 2π,
 point = (CX + r cos a, CY + r sin a), so t = 0 is the top and t grows clockwise on screen.
@@ -247,8 +267,8 @@ point = (CX + r cos a, CY + r sin a), so t = 0 is the top and t grows clockwise 
   for each group g of length n, ticks (g, 0) … (g, n − 1). A row's tick count is the sum of its
   group lengths. Number all ticks globally 0 … T−1. Tick k has start_t = k/T, end_t = (k+1)/T,
   position `point(214, (start_t + end_t)/2)`, and is a **kick** tick when it is the first of its
-  group. Each tick is identified by (row id, score_tick) where score_tick counts from 0 within
-  its row.
+  group (the carpet's own term: a group of 1 counts, unlike the drum kick of `tuning.md` 4.4).
+  Each tick is identified by (row id, score_tick) where score_tick counts from 0 within its row.
 - **Jump routes.** For each jump row in timeline order: its source is the nearest musical row
   above it (control rows skipped); with none, no route. Its target is the target id if that is a
   musical row, else the first musical row whose id ≥ the target id, else the first musical row.
@@ -261,10 +281,13 @@ point = (CX + r cos a, CY + r sin a), so t = 0 is the top and t grows clockwise 
 - **Jump counter positions** of route `order`: `point(max(175 − 48 − 20 × order, 46), source_t)`.
 
 Positions are rounded to integers with `round` where the filter graph needs pixels; `{:.0}` is
-used in the subtitles. (A one-pixel difference caused by a different `sin`/`cos` implementation
-is tolerated by conformance tests.)
+used in the subtitles.
 
 ### 1.8 Subtitles (`maqam-live.ass`)
+
+This is the reference for the recording's HUD (free tier: an implementation's subtitles are
+compared with it by eye; the file name and its being passed to ffmpeg through the filter graph are
+exact). An implementation that follows it produces this file byte for byte.
 
 Time stamps: `fmt(s)` = `{h}:{m:02}:{sec:02}.{cs:02}` with h = trunc(s/3600),
 m = trunc((s mod 3600)/60), sec = trunc(s mod 60), cs = trunc((s mod 1) × 100) (f64 `mod` is the
@@ -330,7 +353,8 @@ Definitions for step 4:
 - **src**: the row's display text (`timeline.md`: the source with ` r{repeat}` appended when the
   repeat is above 1 and not already written).
 - **rhythm**: the bar's subdivisions as characters, `X` for a kick subdivision and `.` for a
-  snare subdivision, of the original (unevolved) phrase; **ratios**: the bar's ratio strings
+  snare subdivision (`tuning.md` 4.4: a group of 1 is a snare), of the original (unevolved)
+  phrase; **ratios**: the bar's ratio strings
   joined with ` | ` (`tuning.md`).
 - Every row text below is finally transformed by replacing each space with the two characters
   `\h`. Colour tags contain no spaces.
@@ -365,6 +389,10 @@ stop row (if any) sid = `{id:>3}: ` and ssrc its display text and sl = per text 
 stop row sid = `---: `, ssrc = `stop`, sl = 4 spaces per text route.
 
 ### 1.9 Filter graphs
+
+The graphs are the reference for the video's composition (free tier, like 1.7 and 1.8). Exact:
+the file names, the fallback rule (a plain graph longer than 100 000 bytes goes through
+`maqam-filter-plain.txt`) and the ffmpeg arguments of 1.10 that name them.
 
 **Tick highlights.** Build a map from key (layer, x, y, w, h, colour) to a list of time ranges
 (start, end) in seconds, appending in the order below; bar_total = (sum of bar frames)/44100.
@@ -447,7 +475,7 @@ Outcomes (each shown as `✗ {e}` by the App, or `saved → {path}` on success):
 - Any other I/O error (writing a temp file, creating the directory, the rename):
   `could not record: {reason}; check free disk space and the temp directory, then run m again`
 - Success: the App shows `saved → ./maqam-{ts}.mp4` (U+2192) and remembers it as the last
-  recording (command mode prints it, section 4).
+  recording (command mode prints it, section 5).
 
 ### 1.11 Cleanup (property "A failed recording leaves no partial mp4")
 
@@ -464,15 +492,15 @@ Outcomes (each shown as `✗ {e}` by the App, or `saved → {path}` on success):
 
 ### 1.12 Event log
 
-With `MAQAM_EVENT_LOG` set (`Requirements.lean`, markdown `comparison`): the `m` line is logged as
-`Record` (Performer → App) instead of `Command`; a precondition failure (1.2) is logged as
-`Command` then `Rejected` (it is a rejected command line, not a recording). A started recording
-logs `Render` (App → Recorder, cause Record), `Encode` (Recorder → Ffmpeg, cause Render) when the
-first ffmpeg attempt starts, then either `Encoded`, `WriteMp4` (at the rename), `Written`,
-`Saved` (field `path`), `RecordDone`, or `EncodeFailed`, `RenderFailed`, `RecordFailed`, with the
-causes of protocol `MaqamLive` in `spec/Maqam.leanfm`. An I/O failure before ffmpeg starts logs
-`RenderFailed` and `RecordFailed` directly after `Render` (see Open questions: the protocol does
-not yet have this branch). Paths are logged; nothing else.
+An `m` part whose preconditions (1.2) pass is the Record branch of the event log (`eventlog.md`
+4): `Record` and `Render` when the worker starts; the rest when the worker reports its result.
+Success: `Encode`, `Encoded`, `WriteMp4` (the rename), `Written`, `Saved` (`path` =
+`./maqam-{ts}.mp4`), `RecordDone`. Any ffmpeg outcome other than success (1.10): `Encode`,
+`EncodeFailed`, `RenderFailed`, `RecordFailed`. A failed rename after ffmpeg succeeded: `Encode`,
+`Encoded`, `WriteMp4`, `WriteFailed`, `RenderFailed`, `RecordFailed` (the staged file is removed,
+1.11). A failure before the first ffmpeg attempt (the
+directory, a temp file): `RenderFailed`, `RecordFailed`. A precondition failure is a Command
+interaction ending in `Rejected`.
 
 ---
 
@@ -488,37 +516,42 @@ strings, no volumes, normalized, MP4). This section only adds what those documen
 
 ### 2.2 Invocation and messages
 
-Synopsis, argument rules, usage line, exit codes and the stderr messages
+Synopsis, argument rules (including `--onsets`), usage line, exit codes and the stderr messages
 (`maqam-live: could not read …`, `could not load …`, `could not write …`) are `terminal.md`
-section 1.1 and its exit-status table. Success writes nothing on stdout and exits 0.
+1.1 and 1.5. Success writes nothing on stdout and exits 0.
 
 ### 2.3 What is rendered
 
 1. The session is loaded as `load` does (`timeline.md`). Environment, fixed for determinism: no
    audio device, no TUI, no MIDI, no network. `.globals.ml` is not read: vol 1, every bus vol 1,
-   dry 0, the default tuning (no `tuneto`). NAM rows (`N|`) are ignored entirely (nothing is
-   downloaded or loaded; NAM is off). The live input is silence (`raw = 0`, `mic_in = 0`). The
-   synth PRNG is set to its default seed immediately before the first frame (`synthesis.md`).
+   dry 0, the default tuning (no `tuneto`). NAM rows (`N|`) stay in the timeline as control rows,
+   each costing what `timeline.md` 6.2 says a control step costs (1 frame), and have no NAM
+   effect: nothing is resolved, downloaded, built or installed, and NAM stays off with no model.
+   The live input is silence (`raw = 0`, `mic_in = 0`). The synth PRNG is set to its default seed
+   immediately before the first frame (`synthesis.md`).
 2. The engine starts as after a load (Clear, start settings, every row added, current row 0,
-   playing) at sample rate hz = `--rate`, and is run in blocks of 64 frames. After each block,
-   rendering stops if the sequencer has wrapped from the last row to the first n = `--cycles`
-   times (a "cycle", `timeline.md`), or has executed a stop row, or 600 × hz frames have been
-   produced. (The samples do not depend on the block size, `synthesis.md` section 9; only where
-   the render stops does, which is why the block size is fixed here.)
-3. Output: every frame of every processed block, truncated to at most 600 × hz frames; each frame
-   becomes the mono f32 sample `(L + R) * 0.5` of the final output samples.
+   playing) at sample rate hz = `--rate`, and is run in blocks of 64 frames. Let F be the number
+   of frames of n = `--cycles` cycles at rate hz, as `timeline.md` 6.2 defines the frames of n
+   cycles. Rendering stops at the end of the block in which the F-th frame is produced, so
+   ⌈F / 64⌉ blocks are rendered (none when F = 0), and in any case once 600 × hz frames have been
+   produced. There is no other stop rule. (The samples do not depend on the block size,
+   `synthesis.md` section 9; only where the render stops does, which is why the block size is
+   fixed here.)
+3. Output: every frame of every rendered block, truncated to at most 600 × hz frames; each frame
+   becomes the mono f32 sample `(L + R) * 0.5` of the final output samples. The frame count is
+   exact (`README.md`); the samples are comparable.
 4. `out.wav`: `RIFF`, u32 50 + D, `WAVE`, `fmt `, u32 18, u16 3 (IEEE float), u16 1, u32 hz,
    u32 4 × hz, u16 4, u16 32, u16 0 (cbSize), `fact`, u32 4, u32 frames, `data`, u32 D, then the
    samples as little-endian f32 bit patterns; D = 4 × frames; the header is 58 bytes; all
    integers little-endian.
 
-Property "Renders are deterministic": the same session, n and hz give the same bytes on every run;
-between implementations the comparison rule of `signal-chain.md` 0.1 and `synthesis.md` 11
-applies.
+Property "Renders are deterministic": the same session, n and hz give the same bytes on every run
+of one implementation. Between implementations the WAV header, the frame count and the
+`--onsets` record (`terminal.md` 1.1) are the same exactly; the samples are comparable by the
+criteria of the registry's markdown section `comparison` (`README.md`).
 
-With `MAQAM_EVENT_LOG` set, the render logs the load interaction exactly as a `load` command
-does (`Session`, `ReadOrWrite`, `Done` or `Failed`, one `Resync` per row sent to the engine,
-`Loaded` or `LoadFailed`) and nothing else.
+With `MAQAM_EVENT_LOG` set, the render logs only its session load, as session 1 of the Session
+branch (`eventlog.md`).
 
 ---
 
@@ -532,7 +565,7 @@ non-empty part separately (`commands.md`); so `claude: add d rast; e rast 4` is 
 `:` and the text before the first `:`, trimmed and lower-cased, is one of `chatgpt`, `gpt`,
 `openai` (provider **chatgpt**) or `claude`, `anthropic` (provider **claude**). The prompt is the
 text after the first `:`, trimmed. This check comes before every other command (after
-`clockin `/`clockout `, section 5). An empty prompt is rejected:
+`clockin `/`clockout `, 4.1). An empty prompt is rejected:
 `✗ type a question after the colon, like chatgpt: how do i set a vcf filter?`.
 
 ### 3.2 Edit request or question
@@ -572,9 +605,10 @@ Only one LLM request is in flight at a time. In order:
    `{provider}` = `chatgpt` or `claude` and three ASCII full stops, and runs the request on a
    worker thread. The TUI stays live.
 
-Failures 1 and 2 are rejected command lines (event log `Command`, `Rejected`). A started request
-logs `Prompt` (fields `provider` = `chatgpt`|`claude`, `text` = the prompt as typed after the
-colon), then `Ask`.
+An empty prompt (3.1) and failures 1 and 2 are Command interactions ending in `Rejected`. A
+started request is the Prompt branch of the event log (`eventlog.md` 4): `Prompt` (`provider` =
+`openai` for chatgpt, `anthropic` for claude; `text` = the prompt of 3.1), then `Ask`; its outcome
+is logged as 3.9 to 3.12 say.
 
 The API key is used only in the request header. It never appears in a message, the score
 context, the history, a file, the event log or a recording (property "Secrets stay out of files,
@@ -585,90 +619,11 @@ scores and prompts").
 The system prompt is exactly the concatenation of:
 
 1. `You help with maqam-live, a terminal live-coding sequencer.` LF LF
-2. the **language reference** below (74 lines, each ended by LF);
+2. the **language reference**, `commands.md` Appendix A, exactly (each line ended by LF; the same
+   text the help overlay shows, `terminal.md` 3.8);
 3. LF `Current score context:` LF
 4. the score context (3.5);
 5. LF LF `LLM behavior:` LF and the six lines below, LF between them and none after the last.
-
-Language reference (verbatim; this is what is sent even if `commands.md` words its own help
-differently):
-
-~~~~
-maqam-live command language reference
-
-Core rule: use only this command language; do not invent English aliases.
-
-Patterns:
-- `<root> <jins> [rhythm]`: add a phrase using one jins or Western mode; roots are c d e f g a b with optional + or -, e.g. b-; jins/modes include bayati, hijaz, rast, kurd, saba, ajam, nahawand, major, minor, dorian, phrygian, lydian, mixolydian, aeolian, locrian, diminished; rhythm is a run of group lengths such as 4444 or 332332; there is no time signature setting; express time signatures and meter by grouping rhythm chunks; for 7/8 use 43, 34, 223, or similar groupings; 4433 is two 7/8 bars
-- `<root> <jins>, <root> <jins> [rhythm]`: add a phrase that changes jins inside the phrase; use this for compact turnarounds and mixed modal phrases
-- `<phrase> r<N>`: repeat a phrase locally before moving to the next timeline row; prefer repeats over many duplicated phrase rows; when the user asks for N bars of one phrase, use r<N>; 16 bars in 7/8 is usually `<root> <jins> 43 r16`; if using a two-bar grouping like 4433, use r8
-- `j <success-id> [else <fail-id>] <times|always>`: jump back or forward to an existing timeline id; use jumps only to restart a multi-row section after its intended duration; do not use a jump where one phrase repeat like r16 expresses the requested bars; jump times count passes through the jump row, not phrase rows and not bars; for a restart after 16 bars, count 16 steps in time, not 16 phrase rows; count time bars from rhythm group totals and phrase repeats, then place one jump at that point; a jump with times 1 is a no-op; do not generate `j <id> 1`; `else <id>` replaces fall-through with an explicit failure address when the counter exhausts; keep generated scores readable in about a dozen timeline rows
-- `i <id> <command>`: insert a phrase or control command before an existing id; the current timeline id may be used as the insertion point
-- `edit <id> <command>`: replace an existing timeline row; tab completion after edit id should offer the row's current command
-- `x <id> [id ...]`: delete one or more timeline rows
-- `up <id> | down <id> | rot | stop`: move rows, rotate the timeline, or insert a stop line
-- `bpm <20..400>`: add a tempo control line; write `bpm 180`, never `set tempo 180`
-- `s <0.05..10> | sus <0.05..10>`: add a sustain control line in seconds
-- `sym on | sym off`: turn sympathetic resonators on or off; if the user says `add in sympathetics`, make the edit; do not merely explain it; a useful default is `sym on` followed by `sym decay 0.999 drive 2 kanun 0.5 bass 0.5`
-- `sym decay <0.9..0.99999> drive <0..512>`: set global sympathetic decay and drive on one control line; `sym gain <0..512>` is accepted as an alias for drive; decay 0.999 is typical; drive practical edit values are usually 0.5..8; drive values above 16 are extreme unless the user explicitly asks
-- `sym decay <n> drive <n> kanun <n> bass <n>`: set multiple sympathetic parameters on a compressed global line; only mentioned values change; omitted values keep their current value
-- `sym up <interval> | sym down <interval> | sym interval <ratio>`: transpose sympathetic resonator target strings; named intervals include second, third, fourth, fifth, sixth, seventh, and octave; named intervals use ideal ratios: minor-third=6/5, major-third=5/4, fourth=4/3, fifth=3/2, octave=2/1; generic third means minor-third; use major-third when the harmony needs 5/4; explicit ratios like `sym interval 3/2` are accepted
-- `sym harmony <interval> [weight] [interval weight ...]`: combine multiple sympathetic target harmonies with weighted energy; example: `sym harmony root third fourth octave`; example with explicit split: `sym harmony root 0.50 third 0.25 fifth 0.25`; default behavior is equivalent to `sym harmony root 1.0`; weights are normalized to a total energy of 1.0 before retuning
-- `sym <all|mic|kanun|bass|drums> decay <n> drive <n> amount <n>`: set one sympathetic partition independently; amount/source sends have hard range 0..512; practical amount/source send values are usually 0..4
-- `vcf off | vcf <all|mic|bass|kanun|drums|sym> off`: turn all VCFs off or turn one VCF partition off
-- `vcf <target> cut <10..22000> res <0..0.98> drive <0.1..12> wave <sin|tri|squ|saw|mic>`: set one VCF partition with named parameters; only mentioned values change; omitted values keep their current value; instrument targets default wave to their own source; vcf all ignores wave and filters the final outgoing mix
-- `flanger on/off | flanger rate <0.01..8> depth <0..1> delay <0.1..10> feedback <-0.95..0.95> mix <0..1>`: turn the post-amp flanger on or off and edit modulation parameters; named parameters may be combined on one line
-- `chorus on/off | chorus rate <0.01..8> depth <0..1> delay <5..35> mix <0..1>`: turn the post-amp chorus on or off and edit modulation parameters; named parameters may be combined on one line
-- `reverb on/off | reverb mix <0..1> decay <0..0.98>`: turn reverb on or off and edit reverb parameters; named parameters may be combined on one line
-- `delay on/off | delay time <0.01..2> feedback <0..0.95> mix <0..1>`: turn ping-pong delay on or off and edit delay parameters; `pingpong` is accepted as an alias for delay
-- `cab <vintage|modern|open> [mix <0..1>] | cab off`: apply a portable cabinet impulse response after the live NAM amp; vintage is a warm 4x12, modern is a tight 4x12, and open is an open-back 1x12
-- `fx off`: turn all effects and the cabinet stage off
-- `nam login | nam logout | nam tone3000 ID as name | nam pin URL as name | nam import FILENAME.nam [as name] | nam input left|right|stereo | nam latency left|right | nam search <query> | nam <name|FILENAME.nam|URL> | nam load <name|FILENAME.nam|URL> | nam ls | nam off | nam gain <0..100>`: cache, load, list, or bypass Neural Amp Modeler A1/A2 captures on live mic input; `nam pin URL as name` writes an unambiguous downloadable dependency into the loaded .mq file; `nam login` opens TONE3000 OAuth in a browser while the TUI keeps running; `nam logout` forgets it; do not invent fake NAM paths; use a real local .nam file or URL; import a capture once, then load it later by cached name; `nam ls` browses cached captures plus .nam files in the current directory; `nam search Fender clean A2` searches for real capture pages and direct .nam links; use `vcf mic` to filter the modeled input bus or `vcf all` to filter the final mix
-- `create <Name> <ratios...> | delete <Name>`: create or delete a custom jins; ratios use forms like 1/1 9/8 5/4
-
-Nouns:
-- `vcf`: voltage-controlled filter lines; each target can have its own partition, and vcf all filters the final outgoing mix (aliases: filter, filt, cut, cutoff, res, q, drive, drv)
-  targets: all (aliases: mix, master), mic (aliases: input, live), bass (aliases: sub, subbass), kanun (aliases: qanun, melody), drums (aliases: drum, kick, kicks), sym (aliases: tanbura, tambura, sympathetics)
-  first parameter for completion: `cut`
-  parameters:
-  - `cut` (aliases: cutoff, freq, frequency): filter cutoff frequency; range 10..22000 Hz; typical 700..4000 for audible sweeps
-  - `res` (aliases: q, reso, resonance): filter resonance; range 0..0.98; typical 0.2..0.75; values near 0.98 can ring sharply
-  - `drive` (aliases: drv): filter input drive; range 0.1..12; typical 1..4
-  - `wave` (aliases: wav, shape): VCO/source waveform used by instrument VCFs; values sin|tri|squ|saw|mic; typical target instrument defaults to its own source; vcf all ignores wave because it filters the final outgoing mix
-  - `off`: turn the selected VCF off
-  note: named parameters may be combined on one line; omitted values keep their current value
-  note: instrument targets default wave to their own source, so `vcf mic ... wave mic` is redundant
-  note: relative values like cut=+100, res=-0.1, drive=*1.5, and tick values like cut=+2t are accepted
-- `sym`: sympathetic resonator lines partitioned by all, mic, kanun, bass, and drums (aliases: sympathetics, tanbura, tambura)
-  targets: all (aliases: mix, master), mic (aliases: input, live), kanun (aliases: qanun, melody), bass (aliases: sub, subbass), drums (aliases: drum, kick, kicks)
-  first parameter for completion: `decay`
-  parameters:
-  - `decay`: sympathetic string decay time; range 0.9..0.99999; typical 0.999; higher values ring longer
-  - `drive` (aliases: gain): sympathetic resonator excitation drive; range 0..512; typical 0.5..8; default is 2; values above 16 are extreme unless the user explicitly asks
-  - `amount` (aliases: amt, level, send): source send amount into a target sympathetic partition; range 0..512; typical 0..4; hard range is wide for sound design; ordinary edits should stay small
-  - `up` (aliases: interval, transpose): multiply sympathetic resonator target strings upward by an ideal interval ratio; values unison|second|third|fourth|fifth|sixth|seventh|octave; range 0.25..4 ratio; typical third, fourth, fifth, octave; `sym down <interval>` uses the reciprocal interval; `sym harmony root third fourth octave` combines weighted target intervals; explicit ratios are accepted, e.g. `sym interval 3/2`; third and sixth quality matters; use minor-third/major-third or minor-sixth/major-sixth
-  - `mic` (aliases: input, live): mic source send amount; range 0..512; typical 0..4
-  - `kanun` (aliases: qanun, melody): kanun source send amount; range 0..512; typical 0..4
-  - `bass` (aliases: sub, subbass): bass source send amount; range 0..512; typical 0..4
-  - `drums` (aliases: drum, kick, kicks): drum source send amount; range 0..512; typical 0..4
-  - `on`: turn sympathetics on
-  - `off`: turn sympathetics off
-  note: named parameters may be combined on one line; omitted values keep their current value
-  note: partitioned lines let mic have different decay, drive, and amount from kanun, bass, or drums
-  note: `gain` is accepted as an alias for `drive`, but prefer `drive` when generating commands
-- `nam`: live mic-input Neural Amp Modeler A1/A2 amp stage
-  first parameter for completion: `load`
-  parameters:
-  - `load`: load a cached NAM capture name, .nam file path, or URL for live mic input name/path/url; typical nam metallica; the `load` word is optional; `nam metallica` and `nam load metallica` are accepted; use `nam import FILENAME.nam as name` before loading by cached name; URL loads download into the local cache first and show progress
-  - `import` (aliases: pull): copy or download a .nam file into the local NAM capture cache path/url/name; typical nam import https://example.com/amp.nam as amp; without `as name`, the cache name is derived from the file name or URL; by default captures are cached in ./.nam, which is created automatically; URL imports show a progress meter while downloading
-  - `ls` (aliases: list): list cached NAM captures and .nam files in the current directory
-  - `gain` (aliases: drive): input gain before the NAM model; range 0..8; typical 0.5..2; use this to control how hard the amp model is driven
-  - `off`: bypass the live input NAM model
-  note: NAM is live input state and is not saved in .mq files
-  note: the chain is mic input -> NAM -> cabinet IR -> vcf mic or vcf all -> output
-  note: cached captures live under ./.nam unless MAQAM_NAM_CACHE_DIR is set
-  note: NAM models have an expected sample rate; set the audio device to that rate if the model sounds wrong
-~~~~
 
 Behavior lines (verbatim):
 
@@ -916,7 +871,8 @@ then a piece whose first token is `sym`, `sympathetics`, `tanbura` or `tambura`
 (case-insensitive) and that has at least 3 tokens is cut before every later token that is one of
 those words (tokens re-joined with single spaces). No commands left:
 `the edit tool returned no commands; ask it to return maqam-live commands`. These are "the
-commands as returned" for the history, and `Commands` is logged with `count` = their number.
+commands as returned" for the history, and `Commands` is logged with `count` = their number. A
+failure in this section is a failure of the request (3.9: `LlmFailed`, `AskFailed`).
 
 ### 3.12 Checking and applying (properties "LLM commands are checked before any is applied" and "The LLM never saves, loads, records or plays")
 
@@ -928,6 +884,8 @@ commands as returned" for the history, and `Commands` is logged with `count` = t
    - parse error E: `✗ LLM returned `` `{command}` ``, which is not valid: {E}; ask it to return maqam-live commands only`
    - a NAM command not on the allowlist: `✗ LLM returned `` `{command}` ``, but NAM is live input state, not a score edit; import a real .nam file with `` `nam import FILENAME.nam as name` ``, then run `` `nam name` `` yourself`
    - any other command not on the allowlist: `✗ LLM returned `` `{command}` ``, but LLM edits cannot run save/load/playback/system commands; ask it for score-edit commands only`
+
+   Logged `RolledBack`.
 4. **Allowlist** — exactly these commands may be applied:
    - a phrase (`<root> <jins> [rhythm] [, …] [rN]`), `create <Name> <ratios…>`, `delete <Name>`;
    - `j …` (every jump form), `i <id> <command>` (every insert form the parser accepts),
@@ -945,13 +903,18 @@ commands as returned" for the history, and `Commands` is logged with `count` = t
    every other `nam` form, and an LLM prompt (`claude: …`).
 5. **Apply**: snapshot the score state (rows, next id, last rhythm, bpm, sustain, VCF bank, FX
    settings, paused). Execute the commands in order exactly as if typed, except that every
-   command to the audio engine is held back. After each command, if the message then begins with
-   `✗`: restore the snapshot, discard the held audio commands (the engine never saw any of the
-   edit), and show `{error}; restored the previous phrases, so ask for a simpler edit or try again`
-   where {error} is that message (with its `✗ `). Logged `RolledBack`.
-6. All succeeded: send the held audio commands in order (each logged `Apply`), show
-   `LLM applied {k} edit command(s)` with k the number of commands applied (after minimizing),
-   logged `Applied`.
+   command to the audio engine is held back. When an audition is playing, the first command
+   leaves it as any command would (`commands.md` 2.1), so the held commands begin with the
+   audition-leaving resync of `timeline.md` 5.4, every audio command of it in its order (among
+   them `SetVol`, one `SetBusVol` for each of the six buses, `SetDry`, then the rows). After
+   each command, if the message then begins with `✗`: restore the snapshot, discard all the held
+   audio commands (the engine never saw any of the edit, so no resync follows and an audition that
+   was playing keeps playing), and show
+   `{error}; restored the previous phrases, so ask for a simpler edit or try again` where {error}
+   is that message (with its `✗ `). Logged `RolledBack`.
+6. All succeeded: send the held audio commands in order, each logged `Apply` (the resync's
+   included), show `LLM applied {k} edit command(s)` with k the number of commands applied (after
+   minimizing), logged `Applied`.
 
 A rollback also restores the custom jins registry as it was before the edit (upstream did not;
 decided here so that a rolled-back edit leaves no trace in the score). `nam tone3000` / `nam pin`
@@ -968,8 +931,9 @@ With the commands c₀ … c_{n−1} and the App's next row id X:
    n commands with first id X. Otherwise the run is c_{k+1} … c_{n−1}, which must have at least 4
    commands (else unchanged), with first id X + the number of c₀ … c_k that **consume a timeline
    id**: phrases, `j`, every `i` form, `stop`, every `sym` form, `bpm`, `s`/`sus`, every `vcf`
-   form, every effect form (`flanger … fx off`). (`edit`, `x`, `up`, `down`, `rot`, `create`,
-   `delete`, `nam` consume none.)
+   form, every effect form (`flanger … fx off`), and every schedulable `nam` form (`nam.md` 1.1:
+   the state and load kinds, each of which appends a row). (`edit`, `x`, `up`, `down`, `rot`,
+   `create`, `delete` and the `nam` utility forms consume none.)
 3. In the run, each command as (source, repeat) where source is the trimmed command text and
    repeat its parsed repeat. For block length b = 1 … floor(len/2) with len divisible by b and
    len/b ≥ 2: if every consecutive block of b equals the first (same source and repeat), replace
@@ -986,14 +950,15 @@ Examples: `["e minor 43 r2" ×4]` → `["e minor 43 r8"]`; `["sym on", "d rast 4
 ## 4. MIDI clock
 
 MIDI clock uses raw MIDI device files (Linux ALSA raw MIDI, e.g. `/dev/snd/midiC2D0`). On systems
-without them the commands still parse and fail at open (5.3).
+without them the commands still parse and fail at open (4.1).
 
 ### 4.1 Commands
 
-Before the command parser (after the line is split on `;`), a part that starts with exactly
-`clockin ` (lower case, one space) is clockin and one that starts with `clockout ` is clockout;
-the device is the rest, trimmed. An empty device is rejected: `✗ usage: clockin <device>`
-(resp. `✗ usage: clockout <device>`). Otherwise the App shows `clock ← {device}` (U+2190) for
+Before the command parser (after the line is split on `;` and each part trimmed), a part that
+is exactly `clockin` or starts with exactly `clockin ` (lower case, one space) is clockin, and one
+that is exactly `clockout` or starts with `clockout ` is clockout; the device is the rest after
+the word, trimmed. An empty device (a bare `clockin`, also when typed with trailing spaces) is
+rejected: `✗ usage: clockin <device>` (resp. `✗ usage: clockout <device>`). Otherwise the App shows `clock ← {device}` (U+2190) for
 clockin or `clock → {device}` (U+2192) for clockout and starts a worker thread. If the device
 cannot be opened the worker reports it and the App shows
 `✗ clockin: cannot open {device}: {reason}` (resp. `clockout`), reason the OS error text. Errors
@@ -1035,9 +1000,10 @@ rows and clockin do not update clockout. See Open questions.)
 
 ### 5.1 Selection
 
-After `--bufsize=…` arguments are removed (`terminal.md`): no arguments → the TUI; first argument
-`--render` → section 2; first argument `--bench` → the bench hook (`Requirements.lean`, markdown
-`comparison`); any other arguments → command mode.
+After `--bufsize=…` arguments are removed (`terminal.md` 1): no arguments → the TUI; first
+argument `--render` → section 2; first argument `--bench` → the bench hook (`terminal.md` 1.2);
+any other arguments → command mode. This section owns command mode; `terminal.md` 1.3 restates
+it.
 
 ### 5.2 Commands
 
@@ -1084,9 +1050,10 @@ Where the reference code is silent, unbounded or unsafe, this specification deci
 5. ffmpeg: stdin from the null device; a start error other than "not found" has its own message;
    a long fallback graph goes through a script file instead of exceeding the argument limit; the
    ASS path never needs escaping because `<tmp>` is restricted to safe characters.
-6. `--render` (with `signal-chain.md` 6.5 and `terminal.md` 1.1): live path, no globals, no NAM,
-   silent input, default seed, mono (L+R)/2, 32-bit float WAV, and the stop rule on 64-frame
-   block boundaries (section 2).
+6. `--render` (with `signal-chain.md` 6.5 and `terminal.md` 1.1): live path, no globals, NAM
+   rows kept as control rows without effect, silent input, default seed, mono (L+R)/2, 32-bit
+   float WAV, and one length rule: the frames of n cycles of `timeline.md` 6.2, rounded up to
+   whole 64-frame blocks (section 2), so a render and `m` agree on what n cycles are.
 7. LLM: an empty key variable counts as unset; every request sends `User-Agent: maqam-live/1.1`;
    the Anthropic follow-up request after a tool call carries the tool definition; the default
    Anthropic model is a served one; audio effects of an edit are held until every command
@@ -1096,29 +1063,24 @@ Where the reference code is silent, unbounded or unsafe, this specification deci
 9. MIDI: the first 0xF8 is a reference, not an interval (upstream measured from thread start);
    received tempi are clamped to the bpm range; open failures and empty devices are reported;
    a new clockin/clockout replaces the old one (upstream let the old thread run forever).
+10. LLM minimizer: a schedulable `nam` command consumes a timeline id (it appends a row, 3.13);
+    upstream counted none, so a jump the minimizer wrote after such a row named the wrong id.
 
 ## 7. Open questions
 
-1. (Decided: the carpet still layers are specified in `terminal.md` 5.)
-2. (Decided: `nam tone3000`/`nam pin` stay allowed; they never write the session file, and a
-   rollback removes their rows and restores the jins registry; see 3.12.)
-3. Newer Claude models (Opus 5.5, Sonnet 5.5, Fable 5.1 and later) reject a forced `tool_choice`
+1. Newer Claude models (Opus 5.5, Sonnet 5.5, Fable 5.1 and later) reject a forced `tool_choice`
    (`{"type": "tool", …}`) with HTTP 400, so edit requests fail on them. Keep forcing (works on
    the default `claude-haiku-5-5`), or switch to `tool_choice: auto` and treat a reply without the
    tool call as the existing "did not call apply_maqam_commands" error? Also confirm the OpenAI
    default `gpt-4o-mini`.
-4. Recent ffmpeg releases deprecate `-filter_complex_script`; if it is removed the first attempt
+2. Recent ffmpeg releases deprecate `-filter_complex_script`; if it is removed the first attempt
    fails and every video falls back to the version without subtitles. Switch to the
    `-/filter_complex <file>` form when available?
-5. `spec/Maqam.leanfm` has no branch for a recorder failure before ffmpeg starts (temp-file I/O
-   error); 1.12 logs `Render`, `RenderFailed`, `RecordFailed`. Also `Requirements.lean` names the
-   record messages `RecordSaved`/`RecordFailed` (Recorder → App) where the protocol has
-   `Saved`/`RenderFailed` and `RecordDone`/`RecordFailed` (App → Performer).
-6. clockout follows only the `bpm` command, not bpm rows as they play, edits, loads or clockin.
+3. clockout follows only the `bpm` command, not bpm rows as they play, edits, loads or clockin.
    Follow the engine's actual tempo instead?
-7. Leading relative VCF/FX rows are applied twice by the recorder (1.4). Keep (as upstream) or fix?
-8. The video shows `https://github.com/rfielding/maqam`; should maqam2 show its own URL?
-9. The `;` split makes an LLM prompt containing `;` lose its tail to separate commands (3.1).
+4. Leading relative VCF/FX rows are applied twice by the recorder (1.4). Keep (as upstream) or fix?
+5. The video shows `https://github.com/rfielding/maqam`; should maqam2 show its own URL?
+6. The `;` split makes an LLM prompt containing `;` lose its tail to separate commands (3.1).
 
 ## 8. Conformance tests
 
@@ -1166,7 +1128,10 @@ the parser decides).
 `["i 0 bpm 90", "d rast 4" ×4]` → `["i 0 bpm 90", "d rast 4 r16"]` (a trailing number ≤ 20 is
 the phrase's repeat, `commands.md`, so each command has repeat 4 and 4 × 4 = 16; the base keeps
 the `4` because it is not an `r<digits>` token);
-`["up 0", "a rast 4", "b rast 4", "a rast 4", "b rast 4"]` → `["up 0", "a rast 4", "b rast 4", "j 5 2"]`.
+`["up 0", "a rast 4", "b rast 4", "a rast 4", "b rast 4"]` → `["up 0", "a rast 4", "b rast 4", "j 5 2"]`;
+`["nam pin https://x.test/a.nam as a", "a rast 4", "b rast 4", "a rast 4", "b rast 4"]` →
+`["nam pin https://x.test/a.nam as a", "a rast 4", "b rast 4", "j 6 2"]` (the `nam pin` row takes
+id 5).
 
 **Edit detection and research (3.2, 3.10)** — prompt → (edit?, research?):
 
@@ -1249,6 +1214,10 @@ attempts run (the second with `-filter_complex` and the plain graph); the messag
 `✗ ffmpeg failed to create MP4; read /tmp/maqam-live-…/maqam-ffmpeg.log, fix the ffmpeg error shown there, then run m again`;
 no `maqam-*.mp4` and no `.maqam-*.partial.mp4` exist in the current directory; D holds only
 `maqam-ffmpeg.log`.
+Tests 38 and 39 check the reference construction of the free-tier layers (1.7 to 1.9): an
+implementation that follows the reference meets them; one that draws the video differently says so
+in its `Implementation.lean` and is compared by eye.
+
 38. Ring geometry, one row `d rast 22` (groups 2, 2: 4 ticks, ticks 0 and 2 are kicks): tick centres
 (791.32, 208.68), (791.32, 511.32), (488.68, 511.32), (488.68, 208.68); rounded (791, 209),
 (791, 511), (489, 511), (489, 209); tick 0 is a kick: outer box drawbox `x=788:y=206:w=6:h=6`,
@@ -1269,8 +1238,16 @@ format).
 u16 at 22 = 1, u32 at 24 = 48000, u32 at 28 = 192000, u16 at 32 = 4, u16 at 34 = 32, u16 at 36 = 0,
 `fact` at 38, u32 at 42 = 4, u32 at 46 = 2, `data` at 50, u32 at 54 = 8, f32 at 58 = 0.5,
 f32 at 62 = −1.0.
-42. Running the same render twice gives identical files; the frame count is a multiple of 64 (or
-600 × rate); a session whose first row is `T` (stop) gives one 64-frame block.
+42. Running the same render twice gives identical files. The frame count is ⌈F / 64⌉ × 64, F the
+frames of n cycles (`timeline.md` 6.2), or 600 × rate when that is smaller. Length, exact: `s.mq` =
+`MAQAM_SESSION_V3`, `P|0|1|d rast 4444`; `--cycles 2 --rate 48000`: one subdivision is 12 000
+frames at bpm 120, one pass of 16 subdivisions 192 000, F = 384 000 = 6000 blocks, so the WAV
+holds 384 000 frames (data size 1 536 000 bytes) in every implementation. `patches/db.mq`,
+`--cycles 1 --rate 48000`: the row `J|27|20|0` (`j 20 always`) sends the walk
+of `timeline.md` 6.1 back to row 20 on every visit until the walk's visit cap; one visit lasts
+128 000 frames at bpm 180, and the cap allows far more than the 225 visits that fill 600 s, so the
+WAV holds exactly 600 × 48 000 = 28 800 000 frames. (Live playback of this session never reaches
+the end of its rows, so a rule based on the sequencer wrapping would never stop it.)
 
 **MIDI clock (section 4)**
 
@@ -1282,7 +1259,8 @@ first byte is the reference): bpm values sent after the 2nd interval and then:
 44. clockin with a steady 0xF8 every 5000 µs gives 500 → the engine receives 400 (clamped).
 45. clockout at App bpm 120: first byte 0xFA, then 0xF8 every 20 833.3 µs (60/(120×24) s) on
 average; after `bpm 90`, every 27 777.8 µs; after `bpm 90.05` no change (|Δ| ≤ 0.1).
-46. `clockin ` (nothing after) → `✗ usage: clockin <device>`; `clockout /nonexistent` →
+46. `clockin ` (nothing after), `clockin` and `clockout   ` → `✗ usage: clockin <device>` (resp.
+`✗ usage: clockout <device>`); `clockout /nonexistent` →
 `clock → /nonexistent` then `✗ clockout: cannot open /nonexistent: {reason}`.
 
 **Command mode (section 5)**

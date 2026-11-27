@@ -2,10 +2,12 @@
 
 This document fixes how a pitch name becomes a frequency, what every built-in jins is, how custom
 ajnas are made, and how a phrase line `<root> <jins> [rhythm] [, ...] [rN|N]` becomes a bar: a list
-of subdivisions, each with a frequency and a drum hit. Where it says "exactly", a frequency must
-agree to the last printed decimal (4 decimals unless stated) and a message byte for byte. Playback
-of bars over time (repeats, jumps, the sample clock) is in `timeline.md`; how a note or drum hit
-sounds is in `synthesis.md`; the command grammar around phrases is in `commands.md`.
+of subdivisions, each with a frequency and a drum hit. Everything here is **exact** tier
+(`README.md`): frequencies agree between implementations to 1e-9 relative (the tests print 4
+decimals unless stated), messages byte for byte, and the subdivisions, kicks and snares of a bar
+exactly. Playback of bars over time (repeats, jumps, the sample clock) is in `timeline.md`; how a
+note or drum hit sounds is in `synthesis.md` (comparable tier); the command grammar around phrases
+is in `commands.md`.
 
 Every message below is the text after the `✗ ` prefix the terminal shows for a rejection
 (`commands.md`); a rejected line changes nothing (no row, no id, no remembered rhythm).
@@ -140,7 +142,8 @@ pitch name) snaps to `B`.
   pitch (`tuneto C#` shows `tuneto c+ → standard MIDI c+`). No token:
   `type a pitch after tuneto, like tuneto c or tuneto b-`. Not a pitch:
   `unknown pitch '<token>'; type a pitch like c, d, a, or b- after tuneto` (the token as typed).
-  If writing the globals file fails, the message is that write error instead (`timeline.md`).
+  The globals file is written first (`timeline.md` 9): if that write fails, `tuneto` is rejected
+  with the write error and the base stays as it was.
 
 ## 3. The jins registry
 
@@ -204,23 +207,28 @@ matches only itself. With a custom `minor` and the built-in `Minor`, `minor` is 
 
 ### 3.3 Custom ajnas: `create` and `delete`
 
-`create <Name> <ratio> <ratio> ...` adds or replaces a registry entry.
+`create <Name> <ratio> <ratio> ...` adds or replaces a registry entry. The checks run in this
+order and the first that fails decides the message. Parsing (`commands.md` 8.25 makes these parse
+errors):
 
-* `<Name>` is the second whitespace-separated word, stored with its case. It must be 2 to 32
-  characters from `A-Z a-z 0-9 _ -`, the first a letter, otherwise:
-  `jins name '<Name>' must be 2 to 32 letters, digits, - or _, starting with a letter`.
-* Each ratio is `p/q` or `p` (meaning `p/1`), `p` and `q` decimal integers 1..4294967295 (an
-  optional leading `+` is accepted). Anything else, including a zero numerator or denominator, is
-  rejected with `bad ratio '<token>'` (the first bad token).
-* At least one ratio: `need at least one ratio`. No name at all: `usage: create <Name> <ratios…>`
-  (the ellipsis is U+2026).
-* At most 64 ratios: `a jins has at most 64 ratios`.
-* Validation, in this order: some ratio has `p == q` (any `n/n` counts as the unison), otherwise
-  `scale must include 1/1`; the f64 values strictly increase along the list, otherwise
-  `scale ratios must be strictly ascending`. Ratios below 1 (such as 8/9, a lower leading tone) and
-  above 2 are allowed.
-* The registry holds at most 256 names; creating a new name beyond that:
-  `too many jins (256); delete one first`. Replacing an existing name is always allowed.
+1. No name at all: `usage: create <Name> <ratios…>` (the ellipsis is U+2026).
+2. `<Name>` is the second whitespace-separated word, stored with its case. It must be 2 to 32
+   characters from `A-Z a-z 0-9 _ -`, the first a letter, otherwise:
+   `jins name '<Name>' must be 2 to 32 letters, digits, - or _, starting with a letter`.
+3. Each ratio, in order, is `p/q` or `p` (meaning `p/1`), `p` and `q` decimal integers
+   1..4294967295 (an optional leading `+` is accepted). Anything else, including a zero numerator
+   or denominator, is rejected with `bad ratio '<token>'` (the first bad token).
+4. At least one ratio: `need at least one ratio`.
+5. At most 64 ratios: `a jins has at most 64 ratios`.
+
+Then, when it executes:
+
+6. Some ratio has `p == q` (any `n/n` counts as the unison), otherwise `scale must include 1/1`.
+7. The f64 values strictly increase along the list, otherwise
+   `scale ratios must be strictly ascending`. Ratios below 1 (such as 8/9, a lower leading tone)
+   and above 2 are allowed.
+8. The registry holds at most 256 names; creating a new name beyond that:
+   `too many jins (256); delete one first`. Replacing an existing name is always allowed.
 * A name may equal a built-in (case-sensitively it replaces it; with different case it is a
   separate entry, 3.2).
 * Success: `created jins <Name>`.
@@ -283,16 +291,17 @@ what the timeline shows and saves.
 Look at the last whitespace-separated word `w`, lower-cased:
 
 * Let `a` be the leading ASCII letters of `w` and `d` the rest.
-* If `a` is `r` and `d` is non-empty and `d` is all decimal digits forming an integer: it is a
-  repeat of `d` passes (`r0` counts as 1).
-* If `a` is empty and `d` is all decimal digits forming an integer `n` with `n <= 20`: it is a
-  repeat of `n` passes (`0` counts as 1). If `n > 20` the word is not a repeat (it is a rhythm or an
-  ignored word).
-* Otherwise there is no repeat suffix and the repeat is 1. (Digits too many for a 64-bit unsigned
-  integer are not a repeat either.)
+* If `a` is `r` and `d` is non-empty and consists of ASCII digits only: it is a repeat of `d`
+  passes (`r0` counts as 1).
+* If `a` is empty and `d` consists of ASCII digits only, forming an integer `n` with `n <= 20`: it
+  is a repeat of `n` passes (`0` counts as 1). If `n > 20` the word is not a repeat (it is a rhythm
+  or an ignored word).
+* Otherwise there is no repeat suffix and the repeat is 1. No sign is allowed (`r+3` and `+5` are
+  not repeats), and digits too many for a 64-bit unsigned integer are not a repeat either.
 
-When there is a suffix, the body is the line up to the last occurrence of `w`, trailing white space
-removed. If the body is then empty: `empty phrase` (lines `r3`, `5`).
+When there is a suffix, the body is the line with its last word removed, then trailing white space
+removed (`d bayati 4444 R2` has the body `d bayati 4444`). If the body is then empty:
+`empty phrase` (lines `r3`, `5`).
 
 Bound: a repeat larger than 20 is rejected:
 `repeat <n> is too many; a phrase repeats at most r20 (use a jump for longer loops)`.
@@ -414,10 +423,16 @@ the saved session and a resync keep the waypoints the phrase was built with.
 
 ### 7.1 The random stream
 
-One 64-bit generator serves the whole process (synthesis draws from it too, `synthesis.md`; the
-order of draws is part of the behavior, so a render is reproducible run to run):
+Evolution draws from the generator `E` of `synthesis.md` section 2, which serves evolution and
+nothing else (the synthesis's noise and pans come from a separate generator `R`, comparable tier),
+so the evolved pitches are the same in every implementation; `next` below is `E`'s `next()`, `u01`
+its `rand_unit`, `chance` its `rand_bool` and `pick` its `rand_range`. Each engine has one `E`: the
+live engine's starts at `0xDEADBEEFCAFEF00D` when the process starts and is never reseeded (Clear
+and loads do not reseed it); `--render` sets it to that value immediately before its first frame;
+the recorder has its own, set to that value at the start of each recording (`synthesis.md` 2). The
+order of draws is part of the behavior (exact tier).
 
-* State `x`, initially `0xDEADBEEFCAFEF00D`, set only at process start.
+* State `x`, initially `0xDEADBEEFCAFEF00D` (reset only as just said).
 * `next()`: `x = (x * 2862933555777941757 + 3037000493) mod 2^64`; return `x`.
 * `u01()`: `v = next() >> 33` (a value below 2^31), converted to binary32 with round-to-nearest-
   even, divided in binary32 by 4294967296.0; the result lies in [0, 0.5].
@@ -442,7 +457,7 @@ With waypoints `W[0..m)` (`m = G + 1`) and scale size `n`:
 6. Recompute degrees and events (6.3, 6.4) from the new waypoints.
 
 Draws happen exactly where written, left to right, and nowhere else. Example from process start,
-`d bayati 4444 r4` alone in the timeline with nothing else drawing: plays 1, 2 and 3 use waypoints
+`d bayati 4444 r4` alone in the timeline: plays 1, 2 and 3 use waypoints
 0 2 1 2 0, play 4 uses 0 3 1 2 0 (the steps give 0 2 1 2 0, 0 2 1 2 0, 0 3 1 2 0, 0 3 1 2 0,
 0 4 2 2 0, 0 4 3 2 0).
 
@@ -461,7 +476,7 @@ subdivision, so every note is a snare. `audition bayati` plays 293.6648 ×2, 320
 348.0472 ×2, 391.5531 ×2, 440.4972 ×2, 391.5531 ×2, 348.0472 ×2, 320.3616 ×2, 293.6648 ×2 and
 loops. Message: `auditioning <label>` where the label is `d <CanonicalName>` for the first form and
 the specs as typed joined by `, ` for the second. How the audition replaces and then restores
-playback is in `timeline.md` (section 6.4).
+playback is in `timeline.md` (section 5.4).
 
 ## 9. Relative-key completion
 
@@ -522,6 +537,20 @@ What the old specification left open, where the Zig port had to decide, and what
     unreachable from pitch names.
 15. **A rejected phrase changes nothing**: upstream updated the remembered rhythm before a failing
     insert; here the remembered rhythm changes only when the phrase is accepted.
+16. **A sign in a repeat.** Upstream parsed the repeat candidate with Rust's integer parser, which
+    accepts a leading `+`, so `r+3` and `+5` were repeats; here a repeat is ASCII digits only
+    (4.2), and the body is the line without its last word (upstream searched for the word's last
+    occurrence, which is the same thing stated less directly).
+17. **`create` check order** is fixed: the parse checks (usage, name, ratios, count, the 64-ratio
+    bound) before the execution checks (unison, ascending, the 256-name bound) (3.3, with
+    `commands.md` 8.25).
+18. **`tuneto` and the globals file.** Upstream rebased the lattice and then reported a failed
+    globals write as an error; here the write comes first and a failed write rejects `tuneto` with
+    the base unchanged (2.5, `timeline.md` 9).
+19. **The generator** is one per engine (7.1, `synthesis.md` 2): the live engine's is never
+    reseeded, `--render` resets it before its first frame and the recorder has its own, reset per
+    recording; upstream shared one process-wide generator between the audio thread and the
+    recorder.
 
 ## Conformance tests
 
@@ -596,9 +625,9 @@ All frequencies at the startup base B = 293.6648 (no globals file, no `tuneto`),
     row or changes the remembered rhythm.
 30. Repeats: `d bayati 4444 r0` repeat 1; `d bayati 4444 3` repeat 3 with display
     `d bayati 4444 3 r3`; `d bayati 4444 21` repeat 1; `d bayati 000` repeat 1, remembered rhythm.
-31. `create` rules: `create Q 9/8 4/3` → `scale must include 1/1`; `create Q 1/1 1/1` →
-    `scale ratios must be strictly ascending`; `create Q 1/0` → `bad ratio '1/0'`; `create Q 0/1 1/1`
-    → `bad ratio '0/1'`; `create Q` → `need at least one ratio`; `create` →
+31. `create` rules: `create Qq 9/8 4/3` → `scale must include 1/1`; `create Qq 1/1 1/1` →
+    `scale ratios must be strictly ascending`; `create Qq 1/0` → `bad ratio '1/0'`;
+    `create Qq 0/1 1/1` → `bad ratio '0/1'`; `create Qq` → `need at least one ratio`; `create` →
     `usage: create <Name> <ratios…>`; `create x 1/1` →
     `jins name 'x' must be 2 to 32 letters, digits, - or _, starting with a letter`;
     `create wide 1/1 3/1` → `created jins wide`.
@@ -616,3 +645,14 @@ All frequencies at the startup base B = 293.6648 (no globals file, no `tuneto`),
 36. Colors: Bayati (59,150,156), Hijaz (52,138,91), Major (68,118,183).
 37. Completion: after `d bayati 4444 r2`, `c`+Tab → `c rast 4444 r2`; after `d hijaz 4444`,
     `c`+Tab → no completion.
+38. Repeats without a sign: `d bayati r+3` is one row with repeat 1 and rhythm `3` (the word is the
+    rhythm, not a repeat); `d bayati 4444 +5` has repeat 1 (`+5` is an ignored fourth word);
+    `d bayati 4444 R2` has repeat 2 and the body `d bayati 4444`, source `d bayati 4444 R2`.
+39. `create` order: `create x 0/1` → `jins name 'x' must be 2 to 32 letters, digits, - or _, starting with a letter`;
+    `create Qq 9/8 x` → `bad ratio 'x'` (before the unison check); `create Qq` followed by 65 copies
+    of `1/1` → `a jins has at most 64 ratios` (before the ascending check); with 256 names in the
+    registry, `create Newname 9/8` → `scale must include 1/1` and `create Newname 1/1` →
+    `too many jins (256); delete one first`, while `create Rast 1/1 9/8` → `created jins Rast`.
+40. `MAQAM_GLOBALS_PATH=/nonexistent-dir/g.ml`, `tuneto a` →
+    `✗ could not write /nonexistent-dir/g.ml; check directory permissions, then try the command again: <system error>`;
+    `hz(d4)` stays 293.6648 and a fresh `d bayati 4444` still has the scale of test 10.

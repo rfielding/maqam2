@@ -15,38 +15,67 @@ Source of truth: the live Rust app at revision 72c11f5 (`src/vcf.rs`, `src/fx.rs
 
 ## 0. Conventions
 
-### 0.1 Arithmetic model (normative, applies to every formula below)
+### 0.1 Tiers and the reference arithmetic
 
-Offline renders of different implementations are compared sample by sample, so arithmetic is
-fixed:
+This document spans two tiers of `README.md`.
 
-1. **Signal values are IEEE-754 binary32** ("f32"): every sample, every filter and effect state
+**Exact**: the settings and their commands (1.1, 2: value changes, range checks, focus,
+exclusivity, on/off, per-tick steps), when filters and effects receive parameters (1.3, 2.1),
+the routing of voices, the live input and the strings to buses (4.2 steps 4 and 6, 4.3, 4.4 as a
+structure), the quiet-frame rule (4.6), the channel mapping (4.5), the live input queue and its
+backlog bound (5.3), devices, buffer sizes and underruns (6), the audio commands (7) and the
+published values (8). They use comparisons and IEEE basic operations, computed as written.
+
+**Comparable**: every sample value. The ladder (1.2), the effects (3), the soft clip and the
+arithmetic of the mix (4.4) are a **reference algorithm**. Its stages, their order, its
+parameters, ranges and defaults and the constants that give it its character (the ladder's four
+tanh stages, its resonance scaling 1.65, leak 0.9995, makeup and 5 ms cutoff glide; the effects'
+delay times, LFO shapes, feedback paths and clamps; the cabinet models and their 6 ms response;
+the soft clip curve) are normative. An implementation may realize any stage with another
+algorithm or numeric precision (f32 or f64 throughout, fused multiply-add, SIMD, approximations of
+`exp`, `tanh`, `sin`, `cos`, `pow`, coefficients at a control rate, a partitioned or FFT
+convolution for the cabinet) whose output is comparable to the reference by the registry's
+markdown section `comparison`. The reverb is held to its measured properties rather than to its
+reference waveform (3.5). An implementation that departs from a reference says so in its
+`Implementation.lean`.
+
+**The reference arithmetic.** The formulas below are written in this model and the conformance
+values were computed with it. No implementation is bound to it: one that follows the formulas
+meets those values within 1e-4 (section 11), one that does not is held to the comparison.
+
+1. Signal values are IEEE-754 binary32 ("f32"): every sample, every filter and effect state
    value, every parameter (cutoff, resonance, drive, mixes, volumes, delays, rates, LFO phases),
    and every coefficient named in this document, unless a line says binary64.
-2. Every binary operation is one IEEE operation rounded to nearest-even, **evaluated left to right
-   exactly in the order written** (`a + b * c` is `a + (b * c)`; `a * b * c` is `(a * b) * c`).
-   No fused multiply-add, no reassociation, no "fast math", no x87 extended precision.
-3. **Transcendental functions** (`exp`, `tanh`, `sin`, `cos`, `pow`) of a binary32 argument
-   return the correctly rounded binary32 result or one within 1 ulp; evaluating in binary64 on the
-   exactly widened argument and rounding once is the recommended way. Of a binary64 argument they
-   are binary64 functions with the same accuracy. `sqrt` is correctly rounded. This is the same
-   rule as `synthesis.md` section 11, and so is the comparison: one implementation is
-   bit-identical on every run; implementations using correctly rounded functions are
-   bit-identical to each other; otherwise renders agree within 1e-4 per sample (1e-3 with excited
-   sympathetic strings).
+2. Every binary operation is one IEEE operation rounded to nearest-even, evaluated left to right
+   in the order written (`a + b * c` is `a + (b * c)`; `a * b * c` is `(a * b) * c`), without
+   contraction.
+3. Transcendental functions (`exp`, `tanh`, `sin`, `cos`, `pow`) are accurate to 1 ulp of their
+   type; for a binary32 argument the test values evaluated them in binary64 on the widened
+   argument and rounded once. `sqrt` is correctly rounded.
 4. Constants written with a decimal point (`0.85`, `0.9995`) are the binary32 value nearest the
    decimal unless the line says binary64. `TAU` is binary32 `6.2831855` (nearest to 2 pi), `PI` is
    binary32 `3.1415927`, `FRAC_PI_4` is binary32 `0.7853982`. `-2 * PI` is computed in binary32.
-5. Subnormal numbers are kept (no flush-to-zero, no denormals-are-zero mode), except where the
-   reverb flushes explicitly (section 3.5).
+5. Subnormal numbers are kept, except where the reverb flushes (section 3.5).
+
+**Definitions** used by every formula, exact and reference alike:
+
 6. `clamp(x, lo, hi)` = `lo` if `x < lo`, `hi` if `x > hi`, else `x`.
 7. `round(x)` rounds half away from zero. `floor`, `ceil` are the usual. An integer conversion of
    a non-negative float truncates toward zero after the named rounding.
 8. `sr` is the sample rate in Hz. `sr_f` is its binary32 value (exact for every rate up to
    16 777 216 Hz). The sequencer uses `sr` as binary64 (`timeline.md`); this document uses `sr_f`.
 
-The per-sample processing of sections 1 to 5 never depends on the block size: the same input
-frames and the same commands applied before the same frame give the same output samples.
+**Determinism and safety** (every implementation, whatever it substitutes):
+
+- Within one implementation the same input frames and the same commands applied before the same
+  frame give the same output samples on every run. The per-sample processing of sections 1 to 5
+  never depends on the block size: a quantity computed at a control rate runs on a grid counted
+  in frames from the stream's start, never per device block.
+- Every output sample is in [-1, 1] (4.7); the clamps of 3 and 4.4 that bound feedback paths and
+  the output are kept.
+- The reverb flushes its state (3.5). Elsewhere an implementation may flush subnormals to zero
+  (FTZ/DAZ) or keep them.
+- The callback never blocks, allocates, frees or takes a lock (6.4, 6.6, 7).
 
 ### 0.2 Names
 
@@ -114,9 +143,10 @@ enabled: `cutoff = clamp(cutoff + cutoff_step, 10, 22000)`, `res = clamp(res + r
 
 ### 1.2 The filter
 
-Each bus has one **stereo filter**: two independent mono ladders (left, right) with the same
-parameters. Six stereo filters (all, mic, bass, kanun, drums, sym). A mono ladder's state:
-`cs` (smoothed cutoff), `ct` (target cutoff), `res`, `drive`, `z1..z4`, constant `as`.
+Reference algorithm (0.1). Each bus has one **stereo filter**: two independent mono ladders
+(left, right) with the same parameters. Six stereo filters (all, mic, bass, kanun, drums, sym).
+A mono ladder's state: `cs` (smoothed cutoff), `ct` (target cutoff), `res`, `drive`, `z1..z4`,
+constant `as`.
 
 **Creation** (at audio start and at ResetSessionState): `cs = ct = 1200`, `res = 0.35`,
 `drive = 1.5`, `z1..z4 = 0`, `as = exp(-1 / (0.005 * sr_f))` (binary32 operations; at 48 kHz
@@ -212,6 +242,10 @@ that follows a load sets the model).
 
 ## 3. Effect algorithms
 
+Sections 3.1 to 3.4 and 3.6 are reference algorithms (0.1); 3.5 states the reverb's requirements
+and then its reference. Every effect's memory is allocated before the audio starts, sized for the
+longest delay its range allows (ping-pong 2 s).
+
 ### 3.1 Buffers (allocated before the audio starts)
 
 | Buffer | Length (per channel) | 48 kHz | 44.1 kHz |
@@ -264,9 +298,38 @@ every `n_pp` samples, scaled by `feedback` per pass.
 
 ### 3.5 Reverb (replaces upstream)
 
-This is the specification's reverb (Requirements markdown `reverb`), restated with every detail an
-implementation needs. Upstream's two clamped echoes into one shared buffer are not implemented by
-anyone. Commands, ranges and defaults: `reverb on|off`, mix 0..1 (0.18), decay 0..0.98 (0.65).
+This is the specification's reverb (Requirements markdown `reverb`). Upstream's two clamped echoes
+into one shared buffer are not implemented by anyone. Commands, ranges and defaults:
+`reverb on|off`, mix 0..1 (0.18), decay 0..0.98 (0.65). It is the last effect of the chain (3.1),
+on the stereo pair, and its output is `dry * (1 - mix) + wet * mix` clamped to [-1, 1].
+
+**Requirements** (every implementation; the registry's reverb properties). With
+`T60 = 0.25 * 16^(decay / 0.98)` seconds (0.25 s at decay 0, 4 s at 0.98):
+
+1. **The tail follows its decay.** For an impulse into the reverb with decay d, the wet level
+   (RMS over 50 ms) at 1.5 * T60 is at least 60 dB below its level 30..80 ms after the impulse,
+   and at 0.5 * T60 it is less than 60 dB below it.
+2. **Dense and wide.** For the same impulse into both channels, every wet sample 100..200 ms
+   after it is nonzero (no gaps between isolated echoes), and the left and right wet signals there
+   correlate with |rho| < 0.3.
+3. **Linear and stable.** No clamp, saturation or other nonlinearity inside the reverb (its wet
+   output for `a * x` is `a` times its wet output for `x`, 0 < a <= 1), every feedback loop has
+   gain below 1, and no two delay lines share samples. The only clamp is the final one on the
+   output.
+4. **A clean low end.** A steady 40 Hz sine gives a wet level at least 12 dB below the wet level
+   of a 1 kHz sine of the same amplitude.
+5. **No denormals.** Every value written into reverb state is set to 0 when its magnitude is
+   below 1e-15 (-300 dB, inaudible), so a fading tail never slows a block down.
+6. **Lifecycle** as stated at the end of this section; all of its memory allocated before the
+   audio starts.
+
+**Reference algorithm.** The feedback delay network below meets 1 to 6: two high-pass stages at
+120 Hz (requirement 4), four allpasses per channel for diffusion and an eight-line tank with a
+Householder feedback matrix, per-line gains below 1 and 5 kHz damping (requirements 1 to 3), and
+a wet gain `0.6 / sqrt(T60 / 1 s)` so the wet level stays about the same at every decay. C14 to
+C17 check it. An implementation may use it as written or another reverb (another network, other
+delay lengths, another precision) that meets 1 to 6; C31 to C35 check those, for every
+implementation.
 
 **Constants** (computed in binary64, rounded to binary32 when stored; `sr` binary64):
 
@@ -315,10 +378,11 @@ through `flush`.
 6. Output `clamp(l * (1 - m) + wet_l * m, -1, 1)`, `clamp(r * (1 - m) + wet_r * m, -1, 1)`. This is
    the reverb's only clamp; nothing inside it saturates.
 
-**Lifecycle**: while off it does not run and its state is not touched. Turning it on after it was
-off (reverb on, any reverb command, an F| row, a settings replacement), and ResetSessionState,
-clear all of its state (every buffer, `x', y'`, `z_i` to 0, every position to 0) so it starts
-from silence. All of its memory is allocated when the audio starts, for the stream's `sr`.
+**Lifecycle** (every implementation): while off it does not run and its state is not touched.
+Turning it on after it was off (reverb on, any reverb command, an F| row, a settings
+replacement), and ResetSessionState, clear all of its state (in the reference: every buffer,
+`x', y'`, `z_i` to 0, every position to 0) so it starts from silence, with no tail left from
+before. All of its memory is allocated when the audio starts, for the stream's `sr`.
 
 ### 3.6 Cabinet (live input only)
 
@@ -442,7 +506,9 @@ After 4.2, a frame is **quiet** when all of these hold: there is no input device
 sounding, the effects chain is not active, `sym` is off, the sympathetic strings have no energy
 (`synthesis.md`), the all VCF and the mic VCF are off, and NAM is not active. On a quiet frame all
 six filters are reset (1.3), every output channel is 0, and 4.3 to 4.5 are skipped (the
-sympathetic strings do not run).
+sympathetic strings do not run). The decision is made for every frame, never once per block (a
+voice starting inside a block is never silenced). This is the wording `synthesis.md` section 9
+step 8 uses.
 
 ### 4.7 Invariants
 
@@ -543,39 +609,85 @@ the app runs.
 
 ### 6.5 Offline render and bench
 
-`--render` runs this output path (sections 1 to 4) without devices: `sr` = `--rate`, no input
-device (`raw = 0`, quiet frames possible), the session's commands all applied before the first
-frame, and each frame's mono sample `(L + R) * 0.5` written as 32-bit float. `--bench` runs it
-against the null device of Requirements markdown `comparison`, with the requested frames per
-block, optional NAM capture on recorded input, and 6.4 applied to the timed thread.
+**Render.** `--render` runs this output path (sections 1 to 4, with `synthesis.md` section 9)
+without devices: `sr` = `--rate`, no input device (`raw = 0`, quiet frames possible), the session
+loaded and every row sent to the engine before the first frame (the environment: `services.md`
+2.3), and each frame's mono sample `(L + R) * 0.5` written as 32-bit float. Its length follows
+from the frames of n cycles as `timeline.md` 6 defines them, by the one stop rule of `services.md`
+2.3 (the 64-frame blocks that contain them, at most 600 * rate frames); this document adds no stop
+rule of its own. With `--onsets <path>` the render also writes the onset record of `synthesis.md` 3.4.
+Within one implementation a render writes the same samples on every run; between implementations
+renders are compared by the registry's markdown section `comparison` (equal frame counts, equal
+onset records, comparable levels and band energies).
+
+**Bench.** `--bench` (`terminal.md` 1.2) runs the same path against the null device of the
+registry's markdown section `comparison`, with the requested frames per block and 6.4 applied to
+the timed thread. Its environment is the render's (`services.md` 2.3: no globals file, no MIDI,
+no network, the session's NAM rows kept as rows without NAM effect), except:
+
+1. **Input.** A live input is present and deterministic: the input frame `n` (counted from 0 at
+   the first frame of the run) is `in_l = in_r = 0.5 * sin(2 pi * 82.4069 * n / sr)` on both
+   input channels (computed in any precision; route both, so `raw` is the same sine). The bench
+   supplies one input frame per output frame, so the queue of 5.3 never holds a backlog.
+2. **NAM.** With `--nam <capture.nam>` the capture is loaded (`nam.md` 6) and installed with
+   `SetNamModel` before the first block: NAM is enabled and active, gain 1, route both, so the
+   same signal goes into the NAM capture and `live` is its output. Without `--nam`, NAM is off.
+3. **Sympathetic strings and reverb.** After loading the session and before the first block, the
+   bench executes the command lines `sym on` and `reverb on`, in that order, once, as typed
+   commands (`commands.md`: each appends its control row and sends its audio commands). Session
+   rows then apply as usual when the sequencer reaches them (a later `sym off` or `reverb off`
+   row turns them off).
+
+### 6.6 Performance (hard requirement)
+
+Performance is required in every tier and is not traded for fidelity to a reference:
+
+- The callback never blocks, allocates, frees or takes a lock (6.4, 7).
+- `--bench <session> --frames 64 --rate 48000 --nam <a NAM A2 capture>`, with the input, the
+  sympathetic strings and the reverb of 6.5, reports `deadline_misses` 0: no block of protocol
+  `AudioPeriod` is Skipped (registry proof "No missed audio deadline").
+- The reference algorithms of this document, `synthesis.md` and `nam.md` fix what is heard, not
+  how it is computed. Where following one would miss a deadline in some language, the
+  implementation substitutes a cheaper comparable algorithm (f32 instead of f64, SIMD,
+  approximations of transcendental functions, coefficients at a control rate counted in frames,
+  a partitioned convolution, another reverb meeting 3.5's requirements, block-wise NAM inference,
+  ...) and records the substitution in its `Implementation.lean`. A substitution never changes an
+  exact-tier result (pitch, timing, the onset record, messages, files).
+- `callback_p99_us` and `callback_max_us` of the bench are how implementations are compared for
+  performance (registry markdown `comparison`).
 
 ## 7. Audio commands
 
-The app sends commands to the audio thread over a bounded channel of 512. The callback receives
-with a non-blocking try-receive only, at the start of each callback (4.1), applies each in order,
-and allocates nothing. Anything a command releases (a replaced NAM model, removed timeline rows) is
-handed back to a non-real-time thread to free; resets happen in place in preallocated memory.
+The app sends commands to the audio thread over a bounded channel of 512; the App never blocks on
+it and keeps, in order, what does not fit (`timeline.md` 5.7, "Sending audio commands"). The callback
+receives with a non-blocking try-receive only, at the start of each callback (4.1), takes every
+command it can, applies each in order, and allocates nothing. Anything a command releases (a
+replaced NAM model, removed timeline rows) is handed back to a non-real-time thread to free;
+resets happen in place in preallocated memory.
 
-| Command (by meaning) | Effect on the signal chain |
+The names are those of `commands.md` 1.1 (AudioCmd) and `nam.md`.
+
+| Command | Effect on the signal chain |
 |---|---|
-| add row, remove row, insert row, replace row, rotate, move row, set current row, queue next row | `timeline.md` |
-| set bpm, set sustain | `timeline.md`, `synthesis.md` |
-| set paused | ticks stop (no VCF/FX steps) while paused; `timeline.md` |
-| set VCF bank | bank replaced; all six filters `set` (1.3) |
-| VCF change | 1.1 computed against the bank and applied; target filter `set`; rejected silently when out of range |
-| set FX settings | settings replaced; 2.1 (cabinet model included) |
-| FX change | computed against the current settings (2); when valid, settings replaced and 2.1; rejected silently otherwise |
-| set NAM model (or none) | model replaced; NAM enabled exactly when a model is given; publishes NAM active and NAM status 1 (model) or 0 (none) |
-| set NAM enabled | enabled flag; publishes NAM active (= enabled and a model is loaded) and status 0 (no model), 1 (enabled) or 5 (bypassed) |
-| set NAM gain | `nam_gain = clamp(gain, 0, 100)` |
-| set NAM input route | left, right or both (4.2) |
-| measure input latency | answered at the next frame that takes an input frame (8), with a non-blocking send |
-| set vol | master `vol` |
-| set bus vol (bus, value) | `vol_<bus>` |
-| set dry (percent) | `dd = clamp(percent / 100, 0, 1)` |
-| sympathetics on/off, decay, gain, per-target change | `synthesis.md` |
-| clear | timeline and voices cleared (`timeline.md`); the signal chain is untouched |
-| reset session state | NAM model none, NAM disabled, gain 1, route both, NAM active false and status 0; sympathetics off and re-initialized; VCF bank default and all six filters re-created; FX settings default and every effect state cleared (2.1); dry 0. Not reset: `vol`, the bus volumes, paused, the cabinet history and model |
+| `AddPhrase(row)`, `RemovePhrase(id)`, `InsertPhrase(pos, row)`, `ReplacePhrase(row)`, `Rotate`, `MovePhrase(id, down)`, `SetCurPhrase(pos)`, `QueueNextPhrase(id)` | `timeline.md` |
+| `SetBpm(x)`, `SetSustain(x)` | `timeline.md`, `synthesis.md` |
+| `SetPaused(b)` | ticks stop (no VCF/FX steps) while paused; `timeline.md` |
+| `SetVcfBank(bank)` | bank replaced; all six filters `set` (1.3) |
+| `SetVcf(change)` | 1.1 computed against the bank and applied; target filter `set`; rejected silently when out of range |
+| `SetFxSettings(settings)` | settings replaced; 2.1 (cabinet model included) |
+| `SetFx(change)` | computed against the current settings (2); when valid, settings replaced and 2.1; rejected silently otherwise |
+| `SetNamModel(model)` | installs a loaded model in place of the current one (released as above); NAM enabled; publishes NAM active true and NAM status 1 |
+| `ClearNamModel` | unloads the model (released as above); publishes NAM active false and NAM status 0 |
+| `SetNamEnabled(b)` | enabled flag (on/off bypass); publishes NAM active (= enabled and a model is loaded) and status 0 (no model), 1 (enabled) or 5 (bypassed) |
+| `SetNamGain(x)` | `nam_gain = clamp(x, 0, 100)` |
+| `SetNamInput(route)` | left, right or stereo (both) route of the raw input (4.2) |
+| `NamLatencyProbe(route)` | the latency request of `nam latency` for the left or right input: answered at the next frame that takes an input frame (8), with a non-blocking send |
+| `SetVol(x)` | master `vol` |
+| `SetBusVol(bus, x)` | `vol_<bus>` |
+| `SetDry(percent)` | `dd = clamp(percent / 100, 0, 1)` |
+| `SetSympathetics(b)`, `SetSympatheticDecay(x)`, `SetSympatheticGain(x)`, `SetSympathetic(change)` | `synthesis.md` section 7 |
+| `Clear` | timeline and voices cleared (`timeline.md`); the signal chain is untouched |
+| `ResetSessionState` | NAM model none, NAM disabled, gain 1, route both, NAM active false and status 0; sympathetics off and re-initialized; VCF bank default and all six filters re-created; FX settings default and every effect state cleared (2.1); dry 0. Not reset: `vol`, the bus volumes, paused, the cabinet history and model |
 
 Control rows (B, S, V, F, L, D, N, Y) reached by the sequencer apply the same effects at their
 frame (`timeline.md`), including the FX change's 2.1 steps.
@@ -605,20 +717,28 @@ latency measurement is answered with `measured_ms` of the next frame taken, or w
 
 | Must never | Control | Negative test |
 |---|---|---|
-| an output sample outside [-1, 1] | final clamps 4.4 steps 8 to 10 | C17, C21 |
+| an output sample outside [-1, 1] | final clamps 4.4 steps 8 to 10 | C18, C21 |
 | block, allocate or free in the callback | preallocation, try-receive, release to the app | run sessions through the callback with a failing allocator |
-| a reverb nonlinearity, feedback gain >= 1, shared lines | 3.5 structure, `g_i < 1`, Householder | C13, C14 |
-| reverb denormals | `flush` on every state write | C15 |
-| live input behind more than `B` frames | 5.3 trim | C22 |
-| a silent underrun | 6.3 counter | inject `-EPIPE` / a sample-time jump, expect count 1 |
+| a missed audio deadline at 64 frames and 48 kHz with NAM A2, the strings and the reverb | 6.6: nothing blocking in the callback, preallocation, cheaper comparable algorithms where needed | C38 |
+| a reverb nonlinearity, feedback gain >= 1, shared lines | 3.5 requirement 3 (reference: `g_i < 1`, Householder matrix, separate lines) | C14, C17, C33 |
+| a reverb tail that ignores its decay | 3.5 requirement 1 | C31 |
+| a sparse or narrow reverb | 3.5 requirement 2 | C32 |
+| a reverb that muddies the low end | 3.5 requirement 4 (reference: two 120 Hz high-pass stages) | C34 |
+| reverb denormals | `flush` on every state write | C15, C35 |
+| live input behind more than `B` frames | 5.3 trim | C25 |
+| a silent underrun | 6.3 counter | C30 |
 | a stale reverb tail after off/on or a load | 3.5 lifecycle | C16 |
+| a sounding voice silenced by a per-block quiet decision | 4.6, decided per frame | C36 |
 
 ## 10. Gaps closed
 
-1. **Reverb**: replaced (3.5), with summation order, rounding of lengths and flush points fixed
-   so renders agree.
-2. **Arithmetic model** (0.1): upstream is f32 throughout but leaves libm, contraction and
-   subnormals to the platform; renders now depend only on this document.
+1. **Reverb**: replaced (3.5) by requirements measured on its output (the registry's reverb
+   properties) and a reference network that meets them; the network's details are the
+   reference, not a requirement on every implementation.
+2. **Arithmetic** (0.1): upstream is f32 throughout and leaves libm, contraction and subnormals
+   to the platform. Here the exact tier is computed as written; every sample value is comparable
+   to a reference whose arithmetic fixes the test values, deterministic within one
+   implementation; no implementation has to match another bit for bit.
 3. **Underruns** were not counted upstream (cpal hides them); 6.3 fixes detection per platform,
    following the Zig port's evidence (ALSA `-EPIPE`, CoreAudio sample-time jumps).
 4. **Real-time scheduling and memory locking** were absent upstream; 6.4 states them.
@@ -644,14 +764,31 @@ latency measurement is answered with `measured_ms` of the next frame taken, or w
     diagram suggests (4.4).
 15. **Turning on a per-bus VCF replaces that bus's oscillator** with the setting's wave, `sin` by
     default, so `vcf kanun 800` also turns the melody's FM tone into a sine (upstream, kept).
-16. **Quiet frames** zero the output and reset the filters (upstream, kept; 4.6).
+16. **Quiet frames** zero the output and reset the filters (upstream, kept; 4.6), decided for
+    every frame.
 17. **Render path** (6.5): the live chain without input, mono `(L + R) / 2`, as the Zig port does;
-    the mp4 recording keeps its own loop (`services.md`).
+    its length follows from the frames of n cycles (`timeline.md` 6) by the stop rule of
+    `services.md` 2.3; the mp4 recording keeps its own loop (`services.md`).
+18. **Bench input** (6.5): defined so every implementation's bench does the same work: a
+    deterministic 82.4069 Hz sine at 0.5 on both input channels (into the NAM capture with
+    `--nam`), with `sym on` and `reverb on` applied once as typed commands.
+19. **The deadline at 64 frames** (6.6): upstream's reverb stutters at 64-frame buffers. Here the
+    deadline is a hard requirement, and an implementation substitutes a cheaper comparable
+    algorithm wherever a reference would miss it.
 
 ## 11. Conformance tests
 
-Values are rounded to 6 decimals; a result passes when it is within 0.000001 of the value given.
 `sr` = 48000 unless stated. Inputs are fed one sample per step from a freshly created stage.
+Printed values are rounded to 6 decimals.
+
+**Which checks are exact.** The settings and commands (C6, C7, C28), `n_pp` (C13, C28), the
+backlog (C25), the channel mapping (C27), the underrun count (C30), the quiet frames (C26, C36),
+the bench setup (C37, its samples to 1e-4) and the deadline (C38) are exact, and so are the
+reverb's requirements (C31 to C35) and its lifecycle (C16), for every implementation. **Every
+other value checks the reference algorithm**: an implementation that follows the reference meets
+it within 1e-4; one that realizes a stage differently replaces those checks with the comparison
+criteria of the registry's markdown section `comparison` (for the reverb: C31 to C35) and says so
+in its `Implementation.lean`.
 
 **C1 soft clip.** `softclip` of 0.1, 0.5, 1.0, 2.0, -2.0, 4.0 gives 0.084918, 0.413937,
 0.749943, 0.990690, -0.990690, 1.000000.
@@ -715,8 +852,9 @@ table in 3.5. Decay 0: T60 0.25, `k` 1.200000, `g_0` 0.440048, `g_1` 0.358715. D
 (0.001398, 0.000142); at 3999 (-0.000170, -0.000055). After 10 s of zeros every state value is
 exactly 0 (flush).
 
-**C16 reverb restart.** Run C15 for 2000 samples, `reverb off`, `reverb on`, then the C15 impulse:
-the outputs equal C15's from index 0. The same after ResetSessionState.
+**C16 reverb restart** (every implementation). Run C15 for 2000 samples, `reverb off`,
+`reverb on`, then the C15 impulse: the outputs equal those of a freshly created reverb from index
+0 (C15's, for the reference). The same after ResetSessionState.
 
 **C17 reverb linearity.** For the C15 setup with mix 1, the output for impulse 0.5 is exactly half
 the output for impulse 1 at every index below 10000 (the input clamp never engages).
@@ -766,3 +904,44 @@ modern values for input 0.5).
 
 **C30 underrun count.** A device double that reports one `-EPIPE` (or a sample-time jump of 256
 frames) increments the counter to exactly 1, and the next block is still rendered.
+
+The reverb's requirements (3.5), for every implementation. "Reverb alone" means every other effect,
+VCF, voice and input off, the reverb fed directly; `T60 = 0.25 * 16^(decay / 0.98)` s; "the
+level at t" is the RMS of one wet channel over [t, t + 50 ms); each check holds for the left and
+the right channel and for decay 0, 0.65 and 0.98.
+
+**C31 reverb tail.** Reverb alone, mix 1, impulse 1 on both channels at index 0, then zeros: the
+level at 1.5 * T60 is at least 60 dB below the level over 30..80 ms after the impulse, and the
+level at 0.5 * T60 is less than 60 dB below it.
+
+**C32 reverb density and width.** Reverb alone, decay 0.65, mix 1, impulse 1 on both channels:
+every left and right output sample at indices 4800..9599 (100..200 ms) is nonzero, and the
+correlation coefficient of the left and right outputs over those indices has magnitude below 0.3.
+
+**C33 reverb linearity.** Reverb alone, mix 1: the output for impulse 0.5 is within 1e-9 of half
+the output for impulse 1 at every index below 10 * T60 * sr (exactly half for the reference,
+C17). The implementation's `Implementation.lean` names each feedback loop of its reverb and its
+gain, below 1 (the reference: C14's `g_i` with the orthogonal Householder matrix), and no two of
+its delay lines share a buffer.
+
+**C34 reverb low end.** Reverb alone, decay 0.65, mix 1, freshly created for each input: a sine of
+amplitude 0.5 at 40 Hz for 3 s gives an RMS over the last second at least 12 dB below the RMS
+over the last second for a sine of amplitude 0.5 at 1 kHz.
+
+**C35 reverb denormals.** After C31's impulse, 10 s + 3 * T60 of zeros: every reverb state value
+is exactly 0; at no point is a nonzero value of magnitude below 1e-15 written into reverb state.
+
+**C36 per-frame quiet decision.** Engine with no input device, everything off and no voices (every
+frame quiet), blocks of 64 frames; a kick event fires at frame 10 of a block: output frames 0..9
+of that block are exactly 0 and frame 10 is not 0 (the kick's first sample, panned and
+soft-clipped). The same with the event at frame 0 and at frame 63.
+
+**C37 bench input.** At 48 kHz the bench's input frames 0..3 are 0.000000, 0.005393, 0.010786,
+0.016178 on both channels and frame 12000 is -0.298260 (to 1e-4: the input may be computed in
+any precision). After the session loads, the
+command lines `sym on` and `reverb on` have run as typed (their rows follow the session's rows),
+so the strings and the reverb are on at the first frame; with `--nam` the NAM status is `on`.
+
+**C38 deadline.** For each session in `patches/`: `--bench <session> --seconds 60 --frames 64
+--rate 48000 --nam <a NAM A2 capture> --period-log <path>` prints `deadline_misses` 0, and the
+period log conforms to protocol `AudioPeriod` with no Skipped block.

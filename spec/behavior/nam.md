@@ -21,9 +21,10 @@ inline code, `` \` `` stands for one literal backtick (the message itself has no
 
 ### 1.1 Recognition and grammar
 
-A command line is a `nam` command when its first whitespace-separated token is `nam`, compared
-case-insensitively. (Upstream also accepted `nam` followed by digits, such as `nam3 x`; that is
-not a `nam` command here.) `rest` is the text after the first token, trimmed. The first token of
+A part is a `nam` command when the leading run of ASCII letters of its first token, lowercased,
+is `nam` (`commands.md` 3, step 15; anything after those letters in the token is ignored, as
+upstream: `NAM`, `nam3 x` and `nam3x x` are `nam` commands, `namx` is not). `rest` is the text
+after the first token, trimmed (`nam3 x` has `rest` = `x`, a load of `x`). The first token of
 `rest` (the keyword) is compared case-insensitively; names, paths and URLs keep their case.
 
 | Form | Meaning | Kind |
@@ -66,9 +67,11 @@ Parsing details, with the exact rejection messages:
   case-insensitively, else `usage: nam tone3000 <tone-id> as <name>`; the second token must parse
   as an unsigned 64-bit decimal integer, else `TONE3000 tone ID must be a number`.
 - `gain`: the second token is required (`usage: nam gain <0..100>; type a number after nam gain`)
-  and must be a decimal number (optional sign, digits, optional fraction, optional exponent), else
-  `bad NAM gain '{token}'; type a number from 0 to 100`. A value outside 0..100 (or not finite) →
-  `NAM gain {g} out of range 0..100; use nam gain <0..100>`. Further tokens are ignored.
+  and must be a plain decimal number, `[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?`, else
+  `bad NAM gain '{token}'; type a number from 0 to 100` (so `inf`, `nan`, `infinity`, `0x10` and
+  `1,5` are bad gains). Its value is the nearest 32-bit float. A value outside 0..100 →
+  `NAM gain {g} out of range 0..100; use nam gain <0..100>`; a token beyond the 32-bit range
+  (`1e40`) is out of range and shown as `inf` (`-inf` when negative). Further tokens are ignored.
 - `input`: second token `left|l|1` → left, `right|r|2` → right, `stereo|both|lr` → stereo (case-
   insensitive); anything else or missing → `usage: nam input <left|right|stereo>`.
 - `latency`: second token `left|l|1` or `right|r|2`; missing → left; anything else →
@@ -86,7 +89,8 @@ reset to: no model, `enabled = false`, `gain = 1`, `route = stereo`. Installing 
 sets `enabled = true`.
 
 Every accepted **state** or **load** command typed at the prompt also becomes a timeline control
-row appended at the end of the timeline (it takes no time in playback, `timeline.md`), and
+row appended at the end of the timeline (sent as `AddPhrase`, `commands.md` 8.22; in playback it
+costs what any control row costs, `timeline.md` 4.2), and
 `i <id> nam …` / `edit <id> nam …` insert or replace such a row and then apply the command the
 same way. A utility command given to `i` or `edit` is rejected with
 `✗ this NAM utility command cannot be scheduled` and changes nothing. The row is added only once
@@ -111,16 +115,19 @@ most recently installed by a typed command, a finished fetch or a session load.
 
 ### 1.3 What each command does, and its messages
 
-On success each command sets the message line as shown; `✗ {err}` messages are failures.
+On success each command sets the message line as shown; `✗ {err}` messages are failures. The
+audio commands named here are those of 7.5; a typed state or load command sends them after the
+`AddPhrase` of its row.
 
-- **off**: `enabled = false` (the model stays loaded and keeps running, 7.2). Message
-  `NAM input amp off`.
-- **on**: `enabled = true`. Message `NAM input amp on` when a model is loaded, otherwise
-  `NAM input amp on (no model loaded; run \`nam <name>\`)`.
-- **gain g**: `gain = g`. Message `NAM input gain {g:.2}`.
-- **input r**: `route = r`. Message `NAM input → {left|right|stereo}`.
-- **latency r**: asks the audio thread to report the capture-to-playback time of the next live
-  input frame (device timestamps; both routes give the same measurement). Message
+- **off**: `enabled = false` (`SetNamEnabled(false)`; the model stays loaded and keeps running,
+  7.2). Message `NAM input amp off`.
+- **on**: `enabled = true` (`SetNamEnabled(true)`). Message `NAM input amp on` when a model is
+  loaded, otherwise `NAM input amp on (no model loaded; run \`nam <name>\`)`.
+- **gain g**: `gain = g` (`SetNamGain(g)`). Message `NAM input gain {g:.2}`.
+- **input r**: `route = r` (`SetNamInput(r)`). Message `NAM input → {left|right|stereo}`.
+- **latency r**: asks the audio thread (`NamLatencyProbe(r)`) to report the capture-to-playback
+  time of the next live input frame (device timestamps; both routes give the same measurement).
+  Message
   `measuring capture-to-playback device timestamps for {left|right} input…`, then
   `NAM input round-trip latency: {ms:.1} ms`, or `✗ latency test: audio device timestamps use
   incompatible clocks`, or, when no input frame arrives within 2 s, `✗ latency test: no live
@@ -152,7 +159,8 @@ On success each command sets the message line as shown; `✗ {err}` messages are
 - **load v** (`nam v`, `nam load v`):
   - `v` a URL: like `pin` with the name derived from the URL (2.2) (empty →
     `✗ cannot infer a NAM cache name from that URL; run \`nam import URL as name\``).
-  - otherwise resolve `v` (2.5), build the model (section 6) and install it. Success:
+  - otherwise resolve `v` (2.5), build the model (section 6) and install it (`SetNamModel`).
+    Success:
     `NAM input amp loaded ← {path} ({rate} Hz model; set your audio device to that rate if it sounds wrong)`
     where `path` is the cache file path as `{cache dir}/{name}.nam` and `rate` the model's
     expected sample rate (6.2) printed as the shortest decimal (`48000`, `44100`). Failures:
@@ -174,10 +182,11 @@ closed).
 A `MAQAM_SESSION_V3` file stores each NAM row as `N|{id}|{src}` (escaping as in `timeline.md`).
 A V3 file may also hold bare lines whose first token is `nam` (legacy): a bare state or load line
 becomes a control row like an `N|` row, with an id assigned by the session loader's legacy-id rule
-(`timeline.md`); a bare utility line is skipped with the warning
+(`timeline.md`); a bare utility line fails the load with
 `line {n}: NAM lines in .mq files can load, bypass, or set gain only; run import/search/list interactively`.
 An `N|` row whose command does not parse fails the load with `line {n}: {parse error}`; an `N|`
-row holding a utility command fails it with `line {n}: NAM command cannot be scheduled`.
+row holding a utility command fails it with `line {n}: NAM command cannot be scheduled`. These
+are load errors of `timeline.md` 7 (shown as `✗ load failed: line {n}: …`, nothing changes).
 
 When a session loads, any fetch in flight and any login wait are abandoned (a late result is never
 installed; a file may still land in the cache), the NAM state is reset (1.2), and then the NAM
@@ -191,18 +200,39 @@ rows are applied in file order:
      starts after the load completes (for `tone3000`, after a login when there is no usable
      token). The name is sanitized here exactly as for a typed command.
    - `nam v` with `v` not a URL: resolved by 2.5 and installed; if it cannot be resolved the
-     session still loads and the message is
-     `This score needs a NAM model for “{v}”. What amp or tone should it use?`
-     (the unresolved name is kept for the LLM, `services.md`).
-   - a model that fails to build: the session still loads; message
-     `✗ NAM could not load {path}: {err}; use a supported A1/A2 .nam file`.
+     session still loads, with the "needs a NAM model" detail of the load message below (the
+     unresolved name is kept for the LLM, `services.md`).
+   - a model that fails to build: the session still loads, with the "could not load" detail.
 3. The `enabled` flag after the scan is applied after the model is installed (installing sets it
    true; a later `nam off` row in the file leaves it false). A fetch that completes later installs
    its model and sets `enabled = true`.
 
-The load's own message (`timeline.md`) is replaced by the NAM message when the load starts a
-fetch or a login, or produced one of the messages above. With the network seam offline
-(section 5), loading a session never opens a browser or reaches the network.
+The audio side receives the scan as part of the load's resync, after its session reset
+(`timeline.md` 5.5): one audio command per NAM row, in file order: `nam gain g` → `SetNamGain(g)`,
+`nam input r` → `SetNamInput(r)`, `nam on` → `SetNamEnabled(true)`, `nam off` →
+`SetNamEnabled(false)`, a load-type row → `SetNamEnabled(true)`, except the last load-type row
+when its model is installed from the cache, which sends `SetNamModel` (installing enables) in its
+place. Applied in that order they give the state described above.
+
+**Load message.** `timeline.md` 7.5 owns the message of a successful load: `loaded session ←
+{path}`, then, for each NAM detail below in the order they are produced, `; ` and the detail
+without a leading `✗ `; when a detail is a failure the whole message starts with `✗ `. The event
+log ends the interaction with `Loaded` in every case (the session loaded). The NAM details (at
+most one, since only the last load-type row supplies a model):
+
+| The last load-type row | Detail |
+|---|---|
+| started a fetch (2.4) | `downloading NAM capture → {n}`, or for `tone3000` `downloading TONE3000 tone {id} → {n}` |
+| started a login (4.2) | `TONE3000 login opened in your browser; maqam-live is still running` |
+| `nam v` that does not resolve | `This score needs a NAM model for “{v}”. What amp or tone should it use?` |
+| a model that does not build (a failure) | `✗ NAM could not load {path}: {err}; use a supported A1/A2 .nam file` |
+| installed from the cache, or there is none | no detail |
+
+Examples: `loaded session ← db.mq; downloading TONE3000 tone 45896 → mesaboogie`;
+`✗ loaded session ← s.mq; NAM could not load .nam/bad.nam: weight count mismatch: config implies 8 weights, file has 7; use a supported A1/A2 .nam file`.
+A fetch or login that ends later replaces the message with its own result (2.4, 4.2). With the
+network seam offline (section 5), loading a session never opens a browser or reaches the
+network.
 
 `save` writes the rows; the live NAM state (model, flag, gain, route as set by typed commands) is
 otherwise not saved anywhere (not in `.globals.ml`).
@@ -560,18 +590,26 @@ a search with the transport form of 3.4 step 2. Cached captures load offline as 
 
 ## 6. The `.nam` model format and inference
 
-This section is normative and exact: an engine written from it must reproduce the reference
-(NeuralAmpModelerCore / nam-rs 0.4.0) to within 1e-5 per sample on real captures, and the
-conformance vectors of section 9 to within 1e-6.
+Two tiers (`README.md`). The file format is exact: which members are read, the weight order and
+count, every validation and bound, and the error texts (6.2 to 6.5, 6.7 to 6.9, 6.11); every
+implementation accepts and rejects the same files with the same messages. The forward pass
+(6.6, 6.7, 6.9) is a reference algorithm, comparable tier: an implementation keeps its structure
+and meaning (the layers, their order, activations, gating, FiLM, heads) and may realize it with any
+precision, summation order, vectorization or block processing whose output on real captures stays
+within the registry's comparison criterion for NAM (error below −60 dB against the reference,
+NeuralAmpModelerCore / nam-rs 0.4.0). The vectors of section 11 check the reference algorithm.
 
 ### 6.1 Numbers and arithmetic
 
-Weights, states and all arithmetic are IEEE-754 binary32 (f32). A JSON number is parsed to the
-nearest binary64 and then rounded to the nearest binary32; a weight that is then not finite is
-rejected (`failed to parse .nam JSON: weight out of range`). A dot product is accumulated
-in f32 starting from the bias (or 0 without bias), adding one product at a time in the order the
-formulas give (fused multiply-add is allowed). `tanh` and `exp` are the f32 library functions
-(computing in f64 and rounding is allowed). `sigmoid(x) = 1 / (1 + exp(-x))`. Activations:
+Validation (exact): a JSON number is parsed to the nearest binary64 and then rounded to the
+nearest binary32; a weight that is then not finite is rejected (`failed to parse .nam JSON: weight
+out of range`), whatever precision the implementation computes in.
+
+The reference computes in IEEE-754 binary32 (f32): weights and states are f32; a dot product is
+accumulated starting from the bias (or 0 without bias), adding one product at a time in the order
+the formulas give; `tanh` and `exp` are the f32 library functions. That order is how the vectors
+of section 11 were computed, not a requirement (section 6 intro). `sigmoid(x) = 1 / (1 + exp(-x))`.
+Activations:
 
 | Name (exact case) | f(x) |
 |---|---|
@@ -722,8 +760,9 @@ State: every Conv's history; nothing else. For input sample `x`:
    `"blended"` mode** (in other modes site 6's weights are consumed but not applied), and the
    output is `u + r`; when inactive the output is `u` unchanged.
 
-Processing a buffer sample by sample, or in blocks of any size, gives identical output (the
-summation order does not change).
+In the reference, processing a buffer sample by sample or in blocks of any size gives the same
+output (the summation order does not change). Within one implementation the output does not depend
+on the block size beyond the tolerance of section 11.
 
 ### 6.7 LSTM
 
@@ -789,14 +828,15 @@ file fails with one of the categories of this section. The error text shown is
   once over 1024 zero samples and then resets it, so every buffer the callback will touch has
   already been written (no page fault in the callback).
 - It reaches the audio thread through the audio command channel (`signal-chain.md`), as one
-  message carrying the whole model. The callback receives it with a non-blocking receive and
-  installs it by replacing the current model in O(1).
+  `SetNamModel` command (7.5) carrying the whole model. The callback receives it with a
+  non-blocking receive and installs it by replacing the current model in O(1).
 - The callback never frees memory: the replaced model (or the model dropped by a session reset)
   is passed back to a non-real-time thread over a bounded, non-blocking channel and freed there.
   The App does not send another model while a replaced one has not come back; a model waiting
   for that is installed as soon as it has.
-- Installing sets `enabled = true` (1.2). The `NamModel` audio message follows the cache rename
-  for downloads ("A download is cached before it is loaded").
+- Installing sets `enabled = true` (1.2). For a download, `SetNamModel` is sent only after the
+  cache rename (logged with the protocol label `NamModel`, "A download is cached before it is
+  loaded").
 
 ### 7.2 Per frame in the callback
 
@@ -809,8 +849,8 @@ available, `signal-chain.md`):
 3. The live input continuing down the chain is `m` when `enabled` and a model is loaded, else
    `dry` (there is no parallel clean signal; `signal-chain.md` continues with the cabinet).
 
-An implementation may run the model over each block at once instead of frame by frame; the
-output is identical (6.6). Gain changes and route changes take effect at the next frame. The
+An implementation may run the model over each block at once instead of frame by frame (6.6:
+the output stays within the tolerance of section 11). Gain changes and route changes take effect at the next frame. The
 model's cost counts against the audio deadline: the bench (`--nam`) and the requirement "No
 missed audio deadline" use a TONE3000 A2 capture with the sympathetic strings and the reverb on.
 
@@ -839,20 +879,65 @@ when the total is known and positive: `filled = ⌊w·pct/100⌋`; the bar is `f
 (`load` when `load_after`), or without a total `] {size} {load|cache} {n}` with `size` = `{b} B`
 below 1024, `{b/1024:.0} KiB` below 1 MiB, else `{b/1048576:.1} MiB`.
 
+### 7.5 Audio commands
+
+The NAM kinds of the audio command channel (`commands.md` 1.1, `signal-chain.md` 7). In the
+event log a typed command's NAM audio commands are `Phrase` lines with these names as `kind`; the
+session scan's are `Resync` lines, and a download's `SetNamModel` is the `NamModel` line (section
+8).
+
+| Command | Effect on the audio side | Sent by |
+|---|---|---|
+| `SetNamModel(model)` | install the built model in O(1) (7.1); `enabled = true` | a load that installs a cached or local capture (1.3), a fetch with `load_after` once its capture is in the cache (2.4 step 5), the session scan (1.4) |
+| `ClearNamModel` | remove the model (handed back to be freed, 7.1); `enabled = false` | reserved: no command of this specification sends it (bypass is `SetNamEnabled(false)`; a load's session reset, `ResetSessionState` of `timeline.md` 5.5, removes the model), so it never appears in an event log |
+| `SetNamEnabled(b)` | `enabled = b` | `nam on`, `nam off`, the session scan (1.4) |
+| `SetNamGain(g)` | `gain = g` (0..100) | `nam gain`, the session scan |
+| `SetNamInput(route)` | `route` = left, right or stereo | `nam input`, the session scan |
+| `NamLatencyProbe(route)` | report the capture-to-playback time of the next live input frame of `route` (1.3), with a non-blocking send | `nam latency` |
+
+Timeline rows reached in playback change `enabled`, `gain` and `route` directly (1.2,
+`timeline.md` 4.4); they send no command.
+
 ---
 
-## 8. Event log (protocol MaqamLive)
+## 8. Event log
 
-A fetch with `load_after = true` is the protocol's NAM branch (`spec/Maqam.leanfm`): `Fetch`
-(Performer → App: `url` = the URL as typed, or `tone3000:{id}`; `name` = the sanitized name) when
-the fetch starts (after a login when one was needed), `Download` (App → Web: `url` = the model URL
-actually requested, without query and fragment; for a TONE3000 fetch whose model lookup fails,
-`https://www.tone3000.com/api/v1/models`; `name`), then either `Model` (Web → App, the body
-complete), `CacheWrite` (App → Disk, the rename), `Cached`, `NamModel` (App → Audio), `NamLoaded`
-(App → Performer; `sample_rate` the model's expected rate as an integer) or `DownloadFailed`
-(`reason` = the error text) and `NamFailed`. A load from the cache, `nam import` and every state
-or utility command are `Command` with `Shown`/`Rejected`. No token, code, verifier, credentials
-content or signed query string is ever a field.
+The event log is `eventlog.md`; this section says only which branch each NAM interaction takes and
+when its lines are written.
+
+**Fetch branch** (`eventlog.md` 4): a `nam` part, typed or given in command mode, alone or inside
+`i`/`edit`, that downloads: `nam <URL>` / `nam load <URL>`, `nam import <URL>`, and a `pin` or
+`tone3000` whose capture is not cached.
+
+1. `Fetch` once the command has passed its synchronous checks (1.2): `url` = the URL as typed, or
+   `tone3000:{id}`; `name` = the sanitized name.
+2. One `Phrase` per audio command for the row the command adds or replaces (`AddPhrase`,
+   `InsertPhrase` or `ReplacePhrase` with its `entry_id`; `nam import` adds no row).
+3. `Download` when the worker starts; for a `tone3000` without a usable token, when the login
+   starts (4.2).
+4. `Model` once the body is complete and has built as a model (2.4 step 3). Every failure before
+   that point (login, TONE3000 model lookup, cache dir, cache bound, HTTP, transport, `.part`
+   write or flush, body read, the 64 MiB bound, a body that does not build) is `DownloadFailed`,
+   then `NamFailed`.
+5. `CacheWrite` at the rename (2.4 step 4); a failed rename is `CacheFailed`, then `NamFailed`.
+6. `Cached`, then with `load_after` `NamModel` (the `SetNamModel` command) and `NamLoaded`;
+   without it (`nam import`) `NamCached`.
+
+A failed fetch keeps the row of step 2 (1.2).
+
+**Command branch**: every other `nam` part: a load from the cache or from a local file (its
+`Phrase` lines are the row's `AddPhrase` and then `SetNamModel`), `nam import` of a local file,
+every state command (`AddPhrase`, then its command of 1.3), every utility command (`nam login`,
+`nam search` and `nam latency` end with `Shown` when they start; their later results are messages,
+not log lines), and every command rejected by its synchronous checks, among them a fetch refused by
+the one-fetch rule (`Rejected`, no `Phrase`).
+
+**No lines of their own**: a fetch or login that a session load starts belongs to the load's
+Session interaction, which ends at `Loaded`; a fetch started by a `nam pin`/`nam tone3000` of an
+LLM edit (`services.md` 3.12) belongs to that Prompt interaction. Neither logs Fetch-branch lines.
+
+No field ever holds a token, code, verifier, credentials content or signed query string; `url` is
+logged without query and fragment (`eventlog.md` 2).
 
 ---
 
@@ -861,7 +946,7 @@ content or signed query string is ever a field.
 | Feature | Positive invariant | Negative requirement | Control | Negative test |
 |---|---|---|---|---|
 | Cache writes | every capture written lands at `{cache dir}/{sanitize(n)}.nam` via `.part` + rename | a capture or `.part` written outside the cache dir | `sanitize` on every name at the join (2.2), `.part` + rename (2.3) | C15, C16, C17 |
-| Fetch then load | `NamModel` only after the rename | a model installed from bytes not in the cache; junk renamed into the cache | 2.4 steps 3..5 | C19 |
+| Fetch then load | `SetNamModel` (logged `NamModel`) only after the rename | a model installed from bytes not in the cache; junk renamed into the cache | 2.4 steps 3..5 | C19 |
 | Offline tests | tests run fully offline | a test that opens a socket, resolves a name or spawns a browser | NET-1..3 | C18 |
 | Secrets | tokens stay in the credentials file | a token in a message, log, session, TUI or LLM context | 4.1, 8, 2.4 (no signed query in messages) | C16, C18 |
 | Real time | the callback swaps models in O(1) without blocking | a lock, allocation, free or page fault in the callback for NAM | 7.1 | C20 |
@@ -921,6 +1006,11 @@ escape, crash or block, tests stay offline, or the behavior is defined:
 23. The `nam gain` parse error said "0 to 8" while the range is 0..100.
 24. `nam latency` never answered without live input; it times out after 2 s.
 25. The `downloading` status covered only TONE3000 fetches; it covers every fetch.
+26. A bare NAM utility line in a session (`nam ls`) was skipped with a warning; it is a load error
+    with its line number, like every other bad line (1.4), and a load has one message rule
+    (`timeline.md` 7.5).
+27. `nam gain inf` and `nam gain nan` parsed as numbers (and `nan` slipped past the range check as
+    `NAM gain NaN out of range`); only plain decimal numbers are gains (1.1).
 
 Not changed, and required: NAM is not resampled; the model keeps running while bypassed; a
 timeline load row only enables NAM; typed `nam` commands append a row at the end of the timeline.
@@ -934,8 +1024,15 @@ Model tests use the input `X` (16 samples):
 Unless a test lists its weights, a model's `weights` (and a nested model's own `weights`) are
 `W(i) = (2·(i mod 18) − 17) / 40` for i = 0, 1, …, count−1 (−0.425, −0.375, …, 0.425, repeating),
 `head_scale` included. Every model has `"version": "0.5.4"`; the top-level shape is
-`{"version", "architecture", "config", "weights"}`. Outputs are f32, here to 9 decimals; each
-must match within 1e-6, both when the 16 samples are processed one at a time and as one buffer.
+`{"version", "architecture", "config", "weights"}`. Outputs are printed to 9 decimals. C1 to C12
+check the reference algorithm (section 6 intro, `README.md`): an implementation that follows 6.6
+to 6.9 in f32, in any summation order, with or without fused multiply-add, activations in f32 or
+f64, meets each output within 1e-6 absolute, both when the 16 samples are processed one at a time
+and as one buffer (tighter than the general 1e-4 of `README.md` because these outputs are of order
+1e-4 to 1 and such evaluation stays within 1e-6). An implementation that realizes inference
+otherwise replaces C1 to C12 with the NAM comparison criterion of the registry's markdown section
+`comparison` and says so in its `Implementation.lean`. C13 onward (formats, rejections, messages,
+files, the network) are exact for every implementation.
 `A1(…)` abbreviates a layer-array with `"input_size": 1, "condition_size": 1, "gated": false,
 "head_bias": false` plus the fields given.
 
@@ -1084,7 +1181,12 @@ no row; `nam gain x` → `bad NAM gain 'x'; type a number from 0 to 100`; `nam i
 `nam tone3000 12 as` → `usage: nam tone3000 <tone-id> as <name>`; `nam tone3000 x as y` →
 `TONE3000 tone ID must be a number`; `nam pin ftp://a as b` →
 `nam pin requires a direct http(s) model URL`; `nam import missing.nam as m` (no such file) →
-`✗ NAM model file not found: missing.nam; run \`nam import URL as name\` to download into ./.nam, or \`nam import FILENAME.nam as name\` for a real local file`
+`✗ NAM model file not found: missing.nam; run \`nam import URL as name\` to download into ./.nam, or \`nam import FILENAME.nam as name\` for a real local file`;
+`nam gain inf` and `nam gain nan` → `bad NAM gain 'inf'; type a number from 0 to 100` (resp. `'nan'`),
+no row; `nam gain 1e40` → `NAM gain inf out of range 0..100; use nam gain <0..100>`; `nam3 off` →
+`NAM input amp off`, row `nam off` (the leading letters are `nam`); `nam on` with no model →
+`NAM input amp on (no model loaded; run \`nam <name>\`)`, row `nam on`, and the audio side
+receives `AddPhrase` then `SetNamEnabled(true)`.
 
 **C23. Session NAM order.** With C1 cached as `a` and C3 as `b`: loading rows `nam a`, `nam b`,
 `nam off` installs `b` only (C3's output on `X`), leaves `enabled = false` and status `bypass`;
@@ -1114,3 +1216,15 @@ appear in the order `client_id, redirect_uri, response_type, code_challenge,
 code_challenge_method, state`. A callback request to `/favicon.ico` is answered 404 and the
 login keeps waiting; a callback with a wrong `state` ends it with
 `✗ TONE3000 login failed: OAuth state did not match`.
+
+**C27. Session NAM lines and the load message.** A V3 file holding `MAQAM_SESSION_V3` and the bare
+line `nam ls` fails to load with
+`✗ load failed: line 2: NAM lines in .mq files can load, bypass, or set gain only; run import/search/list interactively`
+and changes nothing. With C1 cached as `a`, rows `N|0|nam a`, `N|1|nam gain 0.5` load with the
+message `loaded session ← {path}` (a cached install adds no detail), and after the session reset
+the audio side receives `SetNamModel` then `SetNamGain(0.5)` (two `Resync` lines among the
+load's). With C13's count-mismatch file cached as `bad`, the row `N|0|nam bad` gives
+`✗ loaded session ← {path}; NAM could not load {cache dir}/bad.nam: weight count mismatch: config implies 8 weights, file has 7; use a supported A1/A2 .nam file`,
+the rows are loaded and the event log still ends the interaction with `Loaded`. With an empty cache,
+the row `N|0|nam nothere` gives
+`loaded session ← {path}; This score needs a NAM model for “nothere”. What amp or tone should it use?`.

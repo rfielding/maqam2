@@ -42,7 +42,15 @@ layout, history, command-line arguments).
   `SetFx(change)`, `SetFxSettings(settings)`, `SetVol(x)`, `SetBusVol(target, x)`, `SetDry(x)`,
   `SetPaused(b)`, `SetCurPhrase(pos)`, `QueueNextPhrase(id)`, `SetSympathetics(b)`,
   `SetSympatheticDecay(x)`, `SetSympatheticGain(x)`, `SetSympathetic(change)`, `Clear`,
-  `ResetSessionState`, and the NAM kinds of `nam.md`.
+  `ResetSessionState`, and the NAM kinds, whose effects `nam.md` and `signal-chain.md` give:
+  `SetNamModel(model)` (install a loaded model), `ClearNamModel` (unload the model),
+  `SetNamEnabled(b)` (NAM on, or bypassed), `SetNamGain(g)`, `SetNamInput(route)` (left, right
+  or stereo) and `NamLatencyProbe(route)` (the latency request of `nam latency`). The text before
+  the parenthesis (all of it where there is none) is the kind's **name**, exactly as written
+  here; it is the `kind` field of the event log's `Phrase` message (`eventlog.md`). How AudioCmds travel to the audio side (the
+  512-command channel, and the App's own ordered pending queue when it is full: the App never
+  blocks, and no command is dropped or reordered) is `timeline.md`, section "Sending audio
+  commands"; "send" in this document means handing the command to that mechanism.
 - **Timeline first, audio second**: whenever a command changes the timeline and sends AudioCmds,
   the App changes its own timeline before it sends the first of them.
 
@@ -69,6 +77,15 @@ Wherever this document writes `{x}` inside a message template, the value is form
 or SHORT64 according to the stated width of `x`; `{x:.2}` means FIXED(x, 2), `{x:.1}` FIXED(x, 1),
 `{x:.0}` FIXED(x, 0), `{x:.5}` FIXED(x, 5). Integers are plain decimal.
 
+**Numbers in row sources.** A number written into a row's source (and so into a session file)
+uses SHORT64 when the value is stored as a 64-bit float and SHORT32 when it is stored as a 32-bit
+float; `timeline.md` (section 7.2) owns this rule and its per-field table, and every source
+template of this document agrees with it: SHORT64 for bpm, sustain and every value-change token
+of a VCF or effect change (VALSRC, section 5.4: Set, Add, Mul, Div and Tick carry 64-bit values,
+although the settings they change are 32-bit); SHORT32 for master and bus volume, dry, the sym
+decay, drive, amount and send values, and nam gain. Sym intervals and harmony weights are written
+by name or with FIXED (section 9.3), not with SHORT.
+
 ### 1.3 Number grammars used when parsing
 
 - **FLOAT** (accepted by every float conversion in this document):
@@ -77,10 +94,15 @@ or SHORT64 according to the stated width of `x`; `{x:.2}` means FIXED(x, 2), `{x
   or `-`; `digits` is one or more ASCII `0`..`9`. Nothing else is allowed (no whitespace, no `_`,
   no hex, no empty string). The value is the correctly rounded nearest value of the target width:
   **FLOAT64** for bpm, sustain and every *value change* (section 5), **FLOAT32** (rounded directly
-  from the decimal text, not via 64 bits) for vol, dry, sym values, harmony weights and nam gain.
+  from the decimal text, not via 64 bits) for vol, dry, sym values and harmony weights.
+- **NAM gain** is not a FLOAT: it is the plain decimal number of `nam.md` (section 1.1: optional
+  sign, digits, optional fraction, optional exponent), rounded to 32 bits; `inf`, `infinity` and
+  `nan` are not numbers there and give `bad NAM gain '{token}'; type a number from 0 to 100`.
 - **UINT**: `"+"? digits`, value in 0..2^64-1; overflow fails.
 - **INT**: `("+"|"-")? digits`, value in -2^63..2^63-1; overflow fails.
-- **RATIO32**: a `u32` (`"+"? digits`, 0..4294967295) as used by `create` (section 8.25).
+- **Ratio** (used by `create`, section 8.25): the grammar of `tuning.md` 3.3, `p/q` or `p`
+  (meaning `p/1`), each of `p` and `q` an optional `+` followed by decimal digits with a value in
+  1..4294967295; anything else, including a zero numerator or denominator, is not a ratio.
 
 ## 2. Lines and parts
 
@@ -92,10 +114,13 @@ Processing one submitted line:
    1. Trim it. If it is empty, skip it.
    2. **Clock commands** are taken before the parser. If the part begins with the exact,
       case-sensitive text `clockin ` (with one ASCII space), the device name is the rest trimmed;
-      start receiving MIDI clock from it (`services.md`) and set the message to
+      start receiving MIDI clock from it (`services.md` 4) and set the message to
       `clock ← {device}`. If it begins with `clockout ` the same with sending, and the message is
-      `clock → {device}`. Then continue with the next part. (`clockin` alone, or `Clockin x`, is
-      not a clock command; it goes to the parser and is rejected as a phrase:
+      `clock → {device}`. Then continue with the next part. If the part is exactly `clockin` or
+      exactly `clockout` (a bare word, also when it was typed with trailing spaces, which the trim
+      removed), reject with `usage: clockin <device>` or `usage: clockout <device>` and **stop
+      processing the line**, as a parse error does. (`Clockin x` and `clockin<TAB>x` are not clock
+      commands; they go to the parser and are rejected as phrases: `unknown pitch 'Clockin'`,
       `unknown pitch 'clockin'`.)
    3. Otherwise **parse** the part (section 3). On a parse error: set the message to
       `✗ {error}` and **stop processing the line**: the remaining parts are not looked at.
@@ -114,13 +139,23 @@ entry instead; see `terminal.md`.)
 
 ### 2.1 Leaving an audition
 
-Before executing any command other than `create`, `audition`, `help`/`?` and `ls`, if an
-audition is playing (section 8.24), the App first restores the timeline on the audio side
-("resync"): it sends, in order, `Clear`, `SetBpm(b)`, `SetSustain(s)`, `SetVcfBank(v)`,
-`SetFxSettings(f)` with the *sequence start settings* of section 6.4, `SetVol(vol)`,
-`SetDry(dry)`, `SetPaused(paused)`, one `AddPhrase` per timeline row in order, then
-`SetCurPhrase(0)` if the timeline is not empty, and marks the audition finished. This happens even
-if the command then fails at execution. A part that fails to parse does not leave the audition.
+While an audition is playing (section 8.24), a part that is accepted and is not `create`,
+`audition`, `help`/`?` or `ls` leaves it: once the command has passed every one of its checks,
+and before it changes anything or sends its own AudioCmds, the App restores the timeline on the
+audio side ("resync", `timeline.md` 5.2, which owns the list): it sends, in order, `Clear`,
+`SetBpm(b)`, `SetSustain(s)`, `SetVcfBank(v)`, `SetFxSettings(f)` with the *sequence start
+settings* of section 6.4, `SetVol(vol)`, one `SetBusVol(target, value)` per bus in the order all,
+mic, bass, kanun, drums, sym (all six, whatever their values), `SetDry(dry)`, `SetPaused(paused)`,
+one `AddPhrase` per timeline row in order, then `SetCurPhrase(0)` if the timeline is not empty,
+and marks the audition finished. In the event log these are the interaction's first `Phrase`
+lines (`eventlog.md`).
+
+A part that fails to parse or is rejected leaves the audition playing and sends nothing
+(registry property "A rejected command changes nothing"). So do the clock commands (section 2,
+taken before the parser) and `save`, `load`, `m`, an LLM prompt and `q`, whose event-log branches
+(`eventlog.md` 4) carry no such audio commands. A successful `load` replaces the playing copy
+with the loaded session anyway, which ends the audition (`timeline.md` 5.5); the commands an LLM
+edit applies are executed as typed commands are (`services.md` 3.12).
 
 ## 3. Parsing a part
 
@@ -304,7 +339,9 @@ For bpm and sustain there are no steps: Tick(n) and Add(0) simply produce the cu
 
 ### 5.4 Canonical text of a value change (VALSRC)
 
-Used whenever a value change is written into a row's source:
+Used whenever a value change is written into a row's source. A value change carries a 64-bit
+value, so its number is SHORT64 even where the setting it changes is 32-bit (section 1.2; the
+per-field table of `timeline.md` 7.2 says the same):
 
 | Change | Text |
 |---|---|
@@ -463,12 +500,13 @@ message becomes `saved → {path}` or `✗ {error}`. No row.
 
 A part that reached step 24.
 
-**Repeat suffix.** Look at the last token `L` of the part (lowercased): split it into its leading
-ASCII-letter run `La` and the rest `Ld`.
+**Repeat suffix** (`tuning.md` 4.2 owns it; restated). Look at the last token `L` of the part
+(lowercased): split it into its leading ASCII-letter run `La` and the rest `Ld`.
 - If `La` is `r` and `Ld` is non-empty: candidate repeat `Ld`, explicit.
 - If `La` is empty and `Ld` is non-empty: candidate repeat `Ld`, bare.
 - Otherwise there is no repeat suffix (repeat 1).
-The candidate must parse as UINT, else there is no suffix (and `L` stays part of the phrase). A
+The candidate must consist of ASCII digits only (no sign) and fit in 0..2^64-1, else there is no
+suffix (and `L` stays part of the phrase). A
 bare candidate greater than 20 is not a suffix (it stays in the phrase, normally as a rhythm). A
 suffix is removed from the end of the part (with the whitespace before it); repeat is the
 number, with 0 meaning 1. So `d bayati 44` has rhythm 44 and repeat 1, but **`d bayati 4` means
@@ -480,21 +518,30 @@ If nothing remains after removing the suffix (the part was only `r3` or `5`), re
 `empty phrase`.
 
 **Specs.** Split the remainder on `,` into specs; trim each. Each spec is parsed:
-1. Its first token must be a pitch (`tuning.md`: a letter `a`-`g` in either case, an optional `+`
-   or `#` (sharp) or `-` (flat), an optional single octave digit, default octave 4; characters
-   after that are ignored, so `c4x` is c4). Missing: reject `missing pitch` (e.g. a trailing
-   comma). Not a pitch: reject `unknown pitch '{token}'`.
-2. Its second token must name a jins: missing rejects `missing maqam`; otherwise matched against
-   the live jins registry (`tuning.md`): the token is lowercased; fewer than 2 characters never
-   match; a registry name equal to it case-insensitively wins (several: the byte-wise smallest
-   name); else the shortest registry name that begins with it case-insensitively (ties: byte-wise
-   smallest). No match rejects with
+1. Its first token must be a pitch (`tuning.md` 2.1 owns the rule: a letter `a`-`g` in either
+   case, an optional `+` or `#` (sharp) or `-` (flat), an optional single octave digit, default
+   octave 4; characters after the octave digit are ignored, so `c4x` is c4, while any other
+   character where the octave would be makes the token not a pitch: `dx`, `d++`, `clockin`).
+   Missing: reject `missing pitch` (e.g. a trailing comma). Not a pitch: reject
+   `unknown pitch '{token}'`.
+2. Its second token must name a jins: missing rejects `missing maqam`; otherwise it is looked up
+   in the live jins registry by the rule of `tuning.md` 3.2, which owns it and is restated here:
+   fewer than 2 bytes never match; a registry name equal to the token exactly (case-sensitive)
+   wins; else, among names equal to it ignoring ASCII case, the byte-wise smallest; else, among
+   names that begin with it ignoring ASCII case, the shortest (ties: byte-wise smallest). The
+   token is not lowercased first: with a custom `minor` and the built-in `Minor`, `minor` names
+   the custom entry and `Minor` and `MINOR` the built-in. No match rejects with
    `unknown maqam '{token}'  (nah bay hij rast kurd saba ajam major minor modes)` (two spaces
    before the parenthesis).
 3. An optional third token is the rhythm: its characters `1`-`9` in order are the group lengths;
    every other character (including `0` and letters) is dropped. If none remain reject with
-   `rhythm '{token}' must be non-zero digits`.
+   `rhythm '{token}' must be non-zero digits`; more than 64 groups reject with
+   `rhythm '{token}' has more than 64 groups` (`tuning.md` 4.3).
 4. Any further tokens of the spec are ignored (`d bayati 44 foo` is accepted).
+
+A phrase stacks at most 8 specs: when the split gives more than 8 pieces the part is rejected
+with `a phrase stacks at most 8 ajnas` (`tuning.md` 4.3) before any spec is parsed. These spec
+rejections, and the repeat rejection above, are parse errors.
 
 Source of each spec: the spec text trimmed. Source of the phrase: the whole part trimmed,
 **including** the repeat suffix and exactly as typed (interior spacing kept:
@@ -582,15 +629,18 @@ has that id the position is the end of the timeline** (the row is appended).
 | sym decay only | position | `sym decay {SHORT32(d)}` | `inserted control at {pos}` |
 | sym drive/gain only | position | `sym drive {SHORT32(g)}` | `inserted control at {pos}` |
 | other sym | position | SYMSRC | `inserted control at {pos}` |
-| schedulable nam | schedulable, position | NAMSRC | as `nam.md` |
+| schedulable nam | schedulable, position, the nam command's synchronous checks (`nam.md` 1.2) | the nam row source (8.22) | as `nam.md` |
 
 `{pos}` is the 0-based position the row now occupies. Then: new id, insert, send
 `InsertPhrase(pos, row)`. An inserted row does **not** change the App's live copies (bpm,
 sustain, VCF, effects, vol, dry) and sends no live `Set...` command; it takes effect when
-playback reaches it. Exception: an inserted nam row also runs the nam command immediately
-(`nam.md`), after the insert. A non-schedulable nam command (login, logout, latency, import,
-search, ls) rejects with `this NAM utility command cannot be scheduled`. A phrase insert updates
-the last rhythm.
+playback reaches it. Exception: an inserted nam row's command also takes effect immediately
+(`nam.md`), right after the insert; its synchronous checks (parse, name sanitization, model
+resolution and build for a cached load, the one-fetch-at-a-time rule) have all passed before the
+row is inserted, so a nam command that fails them is rejected with its `nam.md` message and
+inserts no row. A non-schedulable nam command (login, logout, latency, import, search, ls)
+rejects with `this NAM utility command cannot be scheduled`. A phrase insert updates the last
+rhythm.
 
 ### 8.11 `edit`
 
@@ -616,7 +666,7 @@ phrase may become a control or a jump and vice versa); send `ReplacePhrase(row)`
 | effects | id, row, value | FXSRC | `edited {id} → {DESCRIBE_FX(result)}` |
 | vol, vol bus, dry, sym on/off, sym decay only, other sym | id, row | as for `i` | `edited {id} → control` |
 | sym drive/gain only | id, row | `sym gain {SHORT32(g)}` | `edited {id} → control` |
-| schedulable nam | schedulable, id, row | NAMSRC | as `nam.md` (the nam command also runs immediately) |
+| schedulable nam | schedulable, id, row, the nam command's synchronous checks (`nam.md` 1.2) | the nam row source (8.22) | as `nam.md` (the nam command also takes effect immediately, after the replace, as for `i`) |
 
 `{times}` in the jump message is the number (0 for always). Relative bpm/sustain/VCF/effect
 values are computed against the App's live copies, which an edit does not change.
@@ -677,15 +727,17 @@ Syntax: `tuneto <pitch>`; `T1` required, else reject
 `type a pitch after tuneto, like tuneto c or tuneto b-`; `T1` must be a pitch, else reject
 `unknown pitch '{token}'; type a pitch like c, d, a, or b- after tuneto`. Further tokens ignored.
 
-Execution (live, no row, no AudioCmd): rebase the oud lattice so that this pitch sounds at its
-12-TET frequency (`tuning.md`; affects phrases built afterwards, existing rows keep their
-frequencies), store it as the tuneto setting, write the globals file. Message
-`tuneto {tok} → standard MIDI {tok}` where `{tok}` is the pitch's canonical token: lowercase
-letter, `+` for sharp (also when typed `#`), `-` for flat, and the octave digit only when it is
-not 4 (`tuneto A4` shows `tuneto a → standard MIDI a`; `tuneto c#3` shows
-`tuneto c+3 → standard MIDI c+3`). If the globals file cannot be written the message is
-`✗ could not write {path}; check directory permissions, then try the command again: {os error}`
-while the setting itself stays changed.
+Execution (live, no row, no AudioCmd), in this order: **first write the globals file**
+(`timeline.md` 9) with this pitch as its tuneto line and every other live value unchanged; if the
+write fails, reject with
+`could not write {path}; check directory permissions, then try the command again: {os error}`
+and change nothing (the lattice and the stored tuneto setting stay as they were). Otherwise rebase
+the oud lattice so that this pitch sounds at its 12-TET frequency (`tuning.md`; affects phrases
+built afterwards, existing rows keep their frequencies) and store it as the tuneto setting.
+Message `tuneto {tok} → standard MIDI {tok}` where `{tok}` is the pitch's canonical token:
+lowercase letter, `+` for sharp (also when typed `#`), `-` for flat, and the octave digit only
+when it is not 4 (`tuneto A4` shows `tuneto a → standard MIDI a`; `tuneto c#3` shows
+`tuneto c+3 → standard MIDI c+3`).
 
 Not accepted inside `i`/`edit`.
 
@@ -707,11 +759,12 @@ Let `A` be the tokens after the first.
   `usage: vol <0..2> | vol <all|mic|bass|kanun|drums|sym> <0..2>`. Outside 0..2: reject
   `vol {SHORT32(v)} out of range 0–2`.
 
-Plain execution is **live** (no row): set the value, send `SetVol(v)` or `SetBusVol(bus, v)`,
-write the globals file; message `vol → {v:.2}` or `vol {bus} → {v:.2}`, or on a globals write
-failure the `✗ could not write ...` message of 8.16 (the value stays changed and was sent).
-Inside `i`/`edit` the same values become timeline rows (8.10, 8.11), which change nothing live
-when created.
+Plain execution is **live** (no row), in this order: first write the globals file with the new
+value in place of the old (every other live value unchanged); if the write fails, reject with the
+`could not write ...` message of 8.16 and change nothing (the value stays as it was and no
+AudioCmd is sent). Otherwise set the value and send `SetVol(v)` or `SetBusVol(bus, v)`; message
+`vol → {v:.2}` or `vol {bus} → {v:.2}`. Inside `i`/`edit` the same values become timeline rows
+(8.10, 8.11), which change nothing live when created and write no globals file.
 
 ### 8.18 `dry`
 
@@ -720,9 +773,10 @@ Syntax: `dry <percent>`; `T1` required, else reject `usage: dry <0..100>`. Every
 with the `%`). Outside 0..100 inclusive: reject `dry {SHORT32(p)} out of range 0–100`. Further
 tokens ignored.
 
-Plain execution is live: set dry, send `SetDry(p)`, write globals; message
-`dry → {p:.0}%  processed → {(100-p):.0}%` (two spaces before `processed`), or the globals
-failure message. Inside `i`/`edit` it is a row `dry {SHORT32(p)}`.
+Plain execution is live, in the order of 8.17: first write the globals file with the new dry (on
+failure reject with the `could not write ...` message of 8.16 and change nothing, no AudioCmd);
+then set dry and send `SetDry(p)`; message `dry → {p:.0}%  processed → {(100-p):.0}%` (two spaces
+before `processed`). Inside `i`/`edit` it is a row `dry {SHORT32(p)}`.
 
 ### 8.19 VCF
 
@@ -957,8 +1011,10 @@ Note the three spellings for a lone drive: plain gives `sym gain g`, `i` gives `
 
 ### 8.22 `nam`
 
-Summary only; `nam.md` specifies the effects, messages and downloads. Parse: the text after the
-first whitespace, trimmed, is required, else reject
+Summary only; `nam.md` owns the `nam` behavior: its grammar details, effects, messages and
+downloads. Head: step 15 of section 3 (`al` = `nam`), so digits after the letters are ignored:
+`nam3 x` is a nam command whose text is `x`. Parse: the text after the first whitespace, trimmed,
+is required, else reject
 `usage: nam <cached-name|FILENAME.nam|URL> | nam import <FILENAME.nam|URL> [as name] | nam ls | nam off | nam gain <0..100>`.
 Its first token (case-insensitive) selects:
 
@@ -967,20 +1023,28 @@ Its first token (case-insensitive) selects:
 | `login` | Login | no | |
 | `logout` | Logout | no | |
 | `off` | Off | yes | `nam off` |
+| `on` | On (enables NAM, `nam.md` 1.3) | yes | `nam on` |
 | `ls`, `list` | List | no | |
 | `search`/`find` `<query>` | Search (query required: `usage: nam search <amp, artist, or tone>; describe the capture to find`) | no | |
 | `import`/`pull` `<path> [as <name>]` | Import (`usage: nam import <FILENAME.nam|URL> [as name]; type a real .nam file name or URL after nam import`; empty name after ` as `: `usage: nam import <FILENAME.nam|URL> as name; type a cache name after as`) | no | |
-| `pin`/`require` `<url> as <name>` | Pin (`usage: nam pin <direct-.nam-URL> as <name>`; non-http(s) URL: `nam pin requires a direct http(s) model URL`; empty name: ``nam pin needs a stable name after `as` ``) | yes | `nam pin {url} as {name}` |
-| `tone3000`/`t3k` `<id> as <name>` | Tone3000 (exactly 4 tokens with `as` third, else `usage: nam tone3000 <tone-id> as <name>`; id UINT else `TONE3000 tone ID must be a number`) | yes | `nam tone3000 {id} as {name}` |
-| `gain`/`drive` `<v>` | Gain (missing: `usage: nam gain <0..100>; type a number after nam gain`; not FLOAT32: `bad NAM gain '{v}'; type a number from 0 to 100`; outside 0..100: `NAM gain {SHORT32(v)} out of range 0..100; use nam gain <0..100>`) | yes | `nam gain {SHORT32(v)}` |
+| `pin`/`require` `<url> as <name>` | Pin (`usage: nam pin <direct-.nam-URL> as <name>`; non-http(s) URL: `nam pin requires a direct http(s) model URL`; empty name: ``nam pin needs a stable name after `as` ``) | yes | `nam pin {url} as {sanitized name}` |
+| `tone3000`/`t3k` `<id> as <name>` | Tone3000 (exactly 4 tokens with `as` third, else `usage: nam tone3000 <tone-id> as <name>`; id UINT else `TONE3000 tone ID must be a number`) | yes | `nam tone3000 {id} as {sanitized name}` |
+| `gain`/`drive` `<v>` | Gain (missing: `usage: nam gain <0..100>; type a number after nam gain`; not a plain decimal number (section 1.3; `inf` and `nan` included): `bad NAM gain '{v}'; type a number from 0 to 100`; outside 0..100: `NAM gain {SHORT32(v)} out of range 0..100; use nam gain <0..100>`) | yes | `nam gain {SHORT32(v)}` |
 | `input`/`in` `left|l|1` / `right|r|2` / `stereo|both|lr` | Input (else `usage: nam input <left|right|stereo>`) | yes | `nam input left|right|stereo` |
 | `latency` `[left|l|1|right|r|2]` (default left) | Latency (else `usage: nam latency <left|right>`) | no | |
 | `load <x>` | Load (x required: `usage: nam load <model.nam|cached-name|URL>; type a .nam path, cached name, or URL after nam load`) | yes | `nam {x}` |
-| anything else | Load of the whole remaining text (case kept; `nam on` loads a capture named `on`) | yes | `nam {text}` |
+| anything else | Load of the whole remaining text (case kept) | yes | `nam {text}` |
 
-Plain execution: a schedulable form first appends a control row (source as in the table) and sends
-`AddPhrase`, then runs the nam command (`nam.md`); a non-schedulable form only runs. Inside
-`i`/`edit` see 8.10/8.11.
+`{sanitized name}` is the name after the sanitization of `nam.md` 2.2 (the name the cache uses),
+not the name as typed. These are the **nam row sources** referred to by 8.10 and 8.11.
+
+Plain execution (`nam.md` 1.2): a schedulable form first passes every synchronous check of its
+nam command (parse, name sanitization, model resolution and build for a cached load, the
+one-fetch-at-a-time rule); one that fails is rejected with its `nam.md` message and adds no row.
+Then it appends a control row (source as in the table; the 4096-row bound of 6.2 applies), sends
+`AddPhrase`, and the nam command takes effect (its NAM AudioCmds, its message, and for a fetch
+the download, `nam.md`). A fetch that fails later leaves its row in place. A non-schedulable form
+only runs. Inside `i`/`edit` see 8.10/8.11.
 
 ### 8.23 `ls`
 
@@ -1002,27 +1066,37 @@ Execution (live; the timeline is untouched): resolve rhythms with default `[1]`;
 phrase (`tuning.md`, peak degree 4, repeat 1, source `[preview] {spec sources joined by ", "}`);
 if building fails reject with the 8.8 build message. Replace its melody with a walk over the
 scale degrees `0..n-1` (n = number of scale notes, at least 1): each degree twice going up, then,
-if n > 1, degrees n-2 down to 0 each twice, then a final degree 0; every group has length 1. Set
-paused = false and send `Clear`, `SetBpm(app bpm)`, `SetSustain(app sustain)`,
+if n > 1, degrees n-2 down to 0 each twice; every group has length 1 (`tuning.md` 8 owns the walk:
+`2n` events, plus `2(n-1)` when n > 1, so 18 for a five-note scale). Set paused = false and send
+(`timeline.md` 5.4) `Clear`, `SetBpm(app bpm)`, `SetSustain(app sustain)`,
 `SetVcfBank(app bank)`, `SetFxSettings(app effects)`, `SetVol(vol)`, `SetDry(dry)`,
-`SetPaused(false)`, `AddPhrase(preview)`, `SetCurPhrase(0)`. The audition is now playing (2.1).
+`SetPaused(false)`, `AddPhrase(preview)`, `SetCurPhrase(0)`; no `SetBusVol` is sent. The audition
+is now playing (2.1).
 Message `auditioning {spec sources joined by ", "}` (e.g. `auditioning d Hijaz`).
 
 ### 8.25 `create`, `delete` (jins registry)
 
-`create <Name> <ratio> [<ratio> ...]`: `T1` is the name (case kept), required, else reject
-`usage: create <Name> <ratios…>` (U+2026). Each further token is a ratio: split at the first `/`;
-the numerator must be a RATIO32; the denominator is the text after the `/` as RATIO32, **or 1 if
-there is no `/` or that text does not parse** (`3`, `3/`, `3/x` and `1/2/3` mean 3/1, 3/1, 3/1,
-1/1); a denominator of 0 makes the token invalid. An invalid token rejects `bad ratio '{token}'`.
-No ratios: reject `need at least one ratio`.
+`create <Name> <ratio> [<ratio> ...]`. `tuning.md` 3.3 owns the name rules, the ratio grammar and
+the bounds; this section fixes which checks are parse errors and their order. Parse, in this
+order (each failure is a parse error and stops the line):
+1. `T1` is the name (case kept), required, else reject `usage: create <Name> <ratios…>` (U+2026).
+2. The name must be 2 to 32 characters from `A`-`Z`, `a`-`z`, `0`-`9`, `_`, `-`, the first a
+   letter, else reject
+   `jins name '{Name}' must be 2 to 32 letters, digits, - or _, starting with a letter`.
+3. Each further token, in order, must be a ratio (section 1.3: `p/q` or `p`, each in
+   1..4294967295; so `3` is 3/1, while `3/`, `3/x`, `1/2/3`, `0/1` and `1/0` are not ratios); the
+   first that is not rejects `bad ratio '{token}'`.
+4. No ratios: reject `need at least one ratio`.
+5. More than 64 ratios: reject `a jins has at most 64 ratios`.
 
-Execution: validate: some ratio must have p = q (e.g. `1/1`, `2/2`), else reject
-`scale must include 1/1`; the ratios as p/q must be strictly ascending in the order given, else
-reject `scale ratios must be strictly ascending`. Then create or overwrite (built-ins included)
-the registry entry under exactly that name; message `created jins {Name}`. Existing rows keep
-their frequencies; the name is available to phrases immediately (matching per 8.8). An audition
-keeps playing.
+Execution, in this order: some ratio must have p = q (e.g. `1/1`, `2/2`), else reject
+`scale must include 1/1`; the ratios' 64-bit values p/q must be strictly ascending in the order
+given, else reject `scale ratios must be strictly ascending`; creating a new name when the
+registry already holds 256 names rejects `too many jins (256); delete one first` (replacing an
+existing name is always allowed). Then create or overwrite (built-ins included) the registry
+entry under exactly that name; message `created jins {Name}`. Existing rows keep their
+frequencies; the name is available to phrases immediately (matching per 8.8). An audition keeps
+playing.
 
 `delete <Name>`: `T1` required, else reject `usage: delete <Name>`. Removes the registry entry
 whose name equals `T1` exactly (case-sensitive); message `deleted jins {Name}`; if there is none,
@@ -1038,23 +1112,29 @@ this path and the message is `saved session → {path}`; on failure `✗ save fa
 `load <path>`: the path is required, else reject `usage: load <path>` (parse-time). Read and load
 the session (`timeline.md`). On failure: `✗ load failed: {reason}` (reasons in `timeline.md`,
 e.g. `empty file`, `bad header (expected MAQAM_SESSION_V3, MAQAM_SESSION_V2, or MAQAM_SESSION_V1)`,
-`line {n}: ...`). On success the session path becomes this path and the message is:
-- the loader's own detail message unchanged, if a NAM dependency download or TONE3000 login was
-  started by the load, or the detail begins with `TONE3000 authorization` or `TONE3000 login`, or
-  contains `TONE3000_CLIENT_ID` (`nam.md`);
-- else `loaded session ← {path}; {rest}` if the detail begins with `loaded session; ` (rest = the
-  detail after that prefix);
-- else `loaded session ← {path}`.
+`line {n}: ...`). On success the session path becomes this path. The success message is owned
+by `timeline.md` (section 7.5), and the NAM detail texts by `nam.md` (section 1.4); the rule,
+restated: the message is `loaded session ← {path}` followed, for each NAM detail the load
+produced, in the order `nam.md` produces them, by `; ` and the detail's text without a leading
+`✗ `; when any of those details is a failure (one beginning `✗ `, such as
+`✗ NAM could not load {path}: {err}; use a supported A1/A2 .nam file`), the whole message begins
+with `✗ ` (`✗ loaded session ← {path}; NAM could not load …`). The session itself loaded, so the
+event log still ends the interaction with `Loaded` (`eventlog.md`). Without NAM details the
+message is `loaded session ← {path}`.
 
 ### 8.27 LLM prompts
 
 `AskLlm(provider, prompt)` (section 3 step 1). Whether the prompt is an edit request, the request,
-the allowlist that checks returned commands and the messages are in `services.md`. If a request
-is already in flight the App rejects with `already asking LLM`.
+the allowlist that checks returned commands and the messages are in `services.md`, which owns the
+rejections of a prompt (`services.md` 3.3) and the order they are checked in. If a request is
+already in flight the App rejects with `already asking LLM` for a question and with
+`already asking LLM; wait for the current answer, then try again` for an edit request; a missing
+API key rejects with the texts of `services.md` 3.3.
 
 ### 8.28 `clockin`, `clockout`
 
-Section 2 step 2.2. Device handling and the effect on tempo are in `services.md`.
+Section 2 step 2.2 (including the bare `clockin` / `clockout` usage rejections). Device handling
+and the effect on tempo are in `services.md` 4.
 
 ## 9. Canonical sources
 
@@ -1113,7 +1193,8 @@ stores `sym mic decay 0.9999 drive 8 amount 1.5`.
 
 `bpm {SHORT64}`, `s {SHORT64}`, `stop`, `vol {SHORT32}`, `vol {bus} {SHORT32}`, `dry {SHORT32}`,
 `sym on`, `sym off`, `sym decay {SHORT32}`, `sym gain {SHORT32}` / `sym drive {SHORT32}`
-(8.21), jump sources (8.9), nam sources (8.22), phrase sources (8.8, as typed).
+(8.21), jump sources (8.9), nam row sources (8.22), phrase sources (8.8, as typed). Which of
+SHORT64 and SHORT32 a number takes is the rule of section 1.2 (`timeline.md` 7.2).
 
 ### 9.5 Display source of a row (DISPLAYSRC)
 
@@ -1151,12 +1232,16 @@ Every shown text of this document, for reference (templates per section 1.2; `�
 rejections when shown).
 
 Rejections from parsing (stop the line):
+`usage: clockin <device>`, `usage: clockout <device>` (section 2, before the parser),
 `empty phrase`, `missing pitch`, `missing maqam`, `unknown pitch '{t}'`,
 `unknown maqam '{t}'  (nah bay hij rast kurd saba ajam major minor modes)`,
-`rhythm '{t}' must be non-zero digits`,
+`rhythm '{t}' must be non-zero digits`, `rhythm '{t}' has more than 64 groups`,
+`a phrase stacks at most 8 ajnas`,
+`repeat {n} is too many; a phrase repeats at most r20 (use a jump for longer loops)`,
 `type a question after the colon, like chatgpt: how do i set a vcf filter?`,
 `usage: z [phrase-id]`, `usage: j <pos> [times]`, `usage: j <success> else <fail> [times]`,
 `bad jump failure address`, ``jump times must be a number or `always` ``,
+`jump times {n} is too many; use at most 10000, or always`,
 `usage: edit <id> <phrase|j target [times]|bpm n|s n>`, `unsupported command after edit`,
 `usage: up <id>`, `usage: down <id>`, `usage: i<pos> <phrase|j target times|bpm n|s n>`,
 `usage: i <pos> <phrase|j target times|bpm n|s n>`, `unsupported command after insert`,
@@ -1173,8 +1258,10 @@ the nam parse messages of 8.22,
 `usage: vol <0..2> | vol <all|mic|bass|kanun|drums|sym> <0..2>`, `usage: dry <0..100>`,
 `bad dry percentage '{t}'`, `dry {p} out of range 0–100`, `usage: x<N> [N …]`, `bad id '{t}'`,
 `usage: x<N>`, `usage: audition <Name> | audition <root> <Name> [, <root> <Name> ...]`,
-`unknown maqam '{text}'`, `usage: create <Name> <ratios…>`, `bad ratio '{t}'`,
-`need at least one ratio`, `usage: delete <Name>`, `usage: load <path>`.
+`unknown maqam '{text}'`, `usage: create <Name> <ratios…>`,
+`jins name '{Name}' must be 2 to 32 letters, digits, - or _, starting with a letter`,
+`bad ratio '{t}'`, `need at least one ratio`, `a jins has at most 64 ratios`,
+`usage: delete <Name>`, `usage: load <path>`.
 
 Rejections at execution (the line continues):
 `jump ×1 is a no-op; use j <id> 2 or omit the jump`,
@@ -1182,13 +1269,17 @@ Rejections at execution (the line continues):
 `jump ×1 is a no-op; edit the row to a phrase/control line or use j <id> 2`,
 `no phrase id {ref}`, `no failure phrase id {ref}`, `no id {refs}`, `division by zero`,
 `bpm {v} out of range`, `sustain {v}s out of range`, the VCF and effects range texts of 8.19 and
-8.20, `this NAM utility command cannot be scheduled`,
+8.20, `this NAM utility command cannot be scheduled`, the synchronous nam failures of `nam.md`
+(8.22),
 `the timeline holds at most 4096 entries; delete some with x <id> first`,
 `a phrase needs at least 3 notes in its scale, but this one has {n}; give the jins more ratios (create {Name} 1/1 9/8 5/4) or stack another jins after a comma`,
-`already rendering`, `already asking LLM`, `scale must include 1/1`,
-`scale ratios must be strictly ascending`, `no jins '{Name}'`, `usage: save <path>`,
-`save failed: {e}`, `load failed: {e}`,
-`could not write {path}; check directory permissions, then try the command again: {e}`.
+`already rendering`, `already asking LLM` (a question),
+`already asking LLM; wait for the current answer, then try again` (an edit request), the
+missing-API-key texts of `services.md` 3.3, `scale must include 1/1`,
+`scale ratios must be strictly ascending`, `too many jins (256); delete one first`,
+`no jins '{Name}'`, `usage: save <path>`, `save failed: {e}`, `load failed: {e}`,
+`could not write {path}; check directory permissions, then try the command again: {e}` (vol,
+dry, tuneto: nothing changed).
 
 Shown on success: `cleared`, `nothing to rotate`, `stop line added`, `⏸ paused`, `▶ playing`,
 `next → phrase {id}`, `◉ rendering {n}×…`, `inserted at {pos}`, `inserted bpm at {pos}`,
@@ -1200,7 +1291,8 @@ Shown on success: `cleared`, `nothing to rotate`, `stop line added`, `⏸ paused
 `vol {bus} → {v:.2}`, `dry → {p:.0}%  processed → {q:.0}%`, `VCF line → {vcf}`,
 `FX line → {fx}`, `sympathetic strings on`, `sympathetic strings off`, `sym decay {d:.5}`,
 `sym gain {g:.2}`, SYMSRC, `auditioning {specs}`, `created jins {Name}`, `deleted jins {Name}`,
-`saved session → {path}`, `loaded session ← {path}`, `clock ← {dev}`, `clock → {dev}`,
+`saved session → {path}`, `loaded session ← {path}` (with its NAM details, 8.26, and then
+beginning `✗ ` when one of them is a failure), `clock ← {dev}`, `clock → {dev}`,
 `? for help` (initial). Message cleared: plain phrase, `j` and inserted jump, `rot`, `x`.
 
 ## 12. Tab completion
@@ -1385,20 +1477,34 @@ noun note `  note: {note}`.
 
 ## 15. Event log classification
 
-For the event log of protocol MaqamLive (`spec/Maqam.leanfm`): each processed part is one
-interaction. `save`/`load` parts are the Session branch, `m` the Record branch, LLM prompts the
-Prompt branch (`services.md`), every other part (including clock commands and parse errors) the
-Command branch, which ends in **Rejected** when the part's final message is a rejection (begins
-with `✗ `) and in **Shown** otherwise. One case ends in Rejected although a change was made: a
-vol/dry/tuneto whose globals file could not be written (the value is live, only persisting
-failed). How a nam row whose nam command then fails is classified is fixed by `nam.md`.
+`eventlog.md` owns the event log (protocol `MaqamLive`, `spec/Maqam.leanfm`): which interactions
+there are, which branch each takes and which lines it writes. What this document adds to it:
+
+- Each processed part (section 2) is one interaction. Empty parts, and the parts after a part
+  that failed to parse (which are never looked at), are not interactions.
+- The `kind` of a `Phrase` line is the AudioCmd name of section 1.1.
+- A Command interaction ends in `Shown` or `Rejected` by the message the part itself leaves: a
+  message beginning with `✗ ` gives `Rejected`; any other message, a cleared message, or a part
+  that leaves the message unchanged (`help`, `ls`) gives `Shown`.
+- A rejected part (a parse error included) changes nothing and sends no AudioCmd (section 1.1,
+  "rejects with"); this includes vol, dry and tuneto, which write the globals file before they
+  change anything (8.16 to 8.18), and the resync that leaves an audition, which only an accepted
+  part sends (2.1).
 
 ## 16. Things this document deliberately leaves to other documents
 
 The phrase builder (scale stacking, melody, peak degree use), jump and control playback, the
 session and globals file formats, LLM edit detection and allowlist, the NAM command bodies, MIDI
-clock, recording, and key handling. Nothing in those documents may change the parsing, ranges,
-messages or sources fixed here.
+clock, recording, and key handling.
+
+**Precedence.** This document owns the command-line syntax, the messages and the row sources, and
+defers to the owners named in `README.md` for what they own: `tuning.md` for phrase parsing, the
+jins lookup, ratios and scales; `timeline.md` for rows, playback, cycles, sessions, the globals
+file, the audio command channel and the bounds; `nam.md` for the `nam` behavior; `services.md`
+for recording, LLM requests and MIDI clock; `eventlog.md` for the event log. Where this document
+restates an owner's rule (as in 2.1, 8.8, 8.22, 8.24, 8.25, 8.26), the owner's text is
+normative, and a disagreement between the two is a defect of the specification, fixed in both
+before any implementation follows either.
 
 ## 17. Gaps closed
 
@@ -1412,7 +1518,8 @@ taken (Rust 72c11f5 behavior unless stated otherwise):
 3. **NAM gain range text**: the Rust parser accepts 0..100 but its non-number message says "0 to 8"
    and its help metadata says range 0..8. Decision: 0..100 everywhere (`bad NAM gain '{v}'; type a
    number from 0 to 100`, help `range 0..100`, completion hint `<0..100|+n|-n|+nt>`), per the
-   registry's ranges.
+   registry's ranges. The value is the plain decimal number of `nam.md` 1.1, so `inf` and `nan`
+   give `bad NAM gain ...` (Rust parsed them as floats and then reported them out of range).
 4. **A phrase whose combined scale has fewer than 3 notes** (`create Zz 1/1` then `d zz 4`): Rust
    panics. Decision: it plays (`tuning.md` 5 and its "Gaps closed" 1): a one-note scale has peak 0
    and plays its root on every subdivision.
@@ -1437,7 +1544,9 @@ taken (Rust 72c11f5 behavior unless stated otherwise):
 12. **`m` while a result is pending**: Rust only refuses while rendering. Decision: also refuse
     while a finished result has not been collected (as Zig), same message.
 13. **Jins name ties**: Rust picks among equally long prefix matches (and among case-insensitive
-    exact matches) in hash order. Decision: byte-wise smallest name (as Zig).
+    exact matches) in hash order. Decision: the lookup of `tuning.md` 3.2 (8.8 step 2): an exact,
+    case-sensitive match first, then the byte-wise smallest case-insensitive match, then the
+    shortest prefix match with the byte-wise smallest among equally short ones.
 14. **Completion keeps `name=value`**: Rust's replacement drops the `=value` of a `cut=100`-style
     token. Decision: keep it (12.3 (b)).
 15. **`load`/`save` completion without a space**: Rust produces `loadbayati.mq`. Decision: insert
@@ -1445,7 +1554,37 @@ taken (Rust 72c11f5 behavior unless stated otherwise):
 16. **Number grammars**: the Zig port had to reverse-engineer Rust's `parse` grammars and Unicode
     whitespace; they are stated in sections 1.1 and 1.3.
 17. **Clock commands**: kept as pre-parser commands with the messages of section 2; whether MIDI is
-    available is `services.md`'s concern (Zig answers that MIDI is not available).
+    available is `services.md`'s concern (Zig answers that MIDI is not available). A bare
+    `clockin` or `clockout` reached Rust's parser and was rejected as `unknown pitch 'clockin'`.
+    Decision: `usage: clockin <device>` / `usage: clockout <device>` (`services.md` 4.1), still
+    stopping the line.
+18. **Globals write failures**: Rust set the value, sent it to the audio and then reported that the
+    globals file could not be written, so a rejected-looking command had changed the sound.
+    Decision: vol, dry and tuneto write the globals file first and, if that fails, are rejected
+    and change nothing (8.16 to 8.18).
+19. **Leaving an audition**: Rust resynced before executing any command but `create`, `audition`,
+    `help` and `ls`, even one then rejected, and even `save`, `m` or a failed `load`, whose
+    event-log branches have no audio messages. Decision: only an accepted part with a branch that
+    can carry them leaves the audition (2.1), so a rejected command sends no AudioCmd (registry
+    property "A rejected command changes nothing") and a save never touches the audio.
+20. **Resync volumes**: Rust's resync sent `SetVol` and `SetDry` but no bus volumes, so a bus
+    volume set by a played row was not restored to the live value. Decision: all six `SetBusVol`
+    (2.1; `timeline.md` 5.2).
+21. **`nam on`**: Rust read it as a load of a capture named `on`. Decision: a keyword that enables
+    NAM (8.22, `nam.md` 1.1), with the row source `nam on`.
+22. **A failing nam command added its row**: Rust appended or inserted the row and then ran the
+    command, so a load that failed at once left a row behind. Decision: every synchronous check
+    first, the row only after them (8.10, 8.22, `nam.md` 1.2); a fetch that fails later still
+    leaves its row.
+23. **nam row names**: Rust stored the name of `nam pin` / `nam tone3000` as typed although the
+    cache uses the sanitized name. Decision: the sanitized name (8.22, `nam.md` 2.2).
+24. **`create` grammar and bounds**: Rust read an unparseable denominator as 1 (`3/x` was 3/1),
+    accepted a zero numerator, and bounded neither names, ratios nor the registry. Decision: the
+    rules of `tuning.md` 3.3: `3/`, `3/x`, `1/2/3` and `0/1` are bad ratios; names of 2 to 32
+    letters, digits, `-` or `_` starting with a letter; at most 64 ratios and 256 names (8.25).
+25. **Phrase bounds**: unbounded upstream. Decision (`tuning.md` 4.3): at most 64 rhythm groups
+    and at most 8 stacked specs (8.8). A repeat candidate is ASCII digits only (`tuning.md` 4.2),
+    so `r+3` is not a repeat (Rust's integer parser accepted the `+`).
 
 Behavior kept although it looks accidental (implementations must reproduce it): exact keywords
 are case-sensitive while heads are not (2, 3); every first token starting with `m` but not `ma`
@@ -1453,8 +1592,8 @@ records; `d bayati 4` is a repeat, not a rhythm; extra spec tokens are ignored; 
 not value changes; `vol` alone resets volume to 1 and `vol0.5.5` is 1; `edit  3 ...` with two
 spaces is a usage error; inserting before a non-existent id appends; sym interval/harmony are
 discarded in the four special classifications; the three spellings of a lone sym drive row;
-`cab MIX 0.5` is an unknown cabinet; a ratio's unparseable denominator means 1; `id {id} is already
-at top` and `nothing to rotate` are not errors.
+`cab MIX 0.5` is an unknown cabinet; `nam3 x` is a nam command with the text `x` (8.22);
+`id {id} is already at top` and `nothing to rotate` are not errors.
 
 ## 18. Conformance tests
 
@@ -1621,6 +1760,62 @@ Tab completion (input before → after; message):
 134. In a directory with `a1.mq`, `a2.mq`: `save a` → `save a`; message `save: a1.mq  a2.mq`;
      with only `abc.mq`: `load a` → `load abc.mq`; message cleared.
 
+Commands (continued):
+
+135. `clockin` → rejected `usage: clockin <device>`; `clockout   ` → rejected
+     `usage: clockout <device>`; `clockin; bpm 100` → rejected `usage: clockin <device>` and no
+     rows (the line stops); `Clockin x` → rejected `unknown pitch 'Clockin'`.
+136. With `MAQAM_GLOBALS_PATH` naming a file in a directory that does not exist: `vol 0.7` → the
+     message begins `✗ could not write ` and ends with the system error; vol stays 1.0; no
+     AudioCmd; the event log has `Command`, `Rejected` and no `Phrase`. Likewise `vol mic 0.5`
+     (bus volume stays 1), `dry 25` (dry stays 0) and `tuneto a` (the stored tuneto stays `d`,
+     and `d bayati 44` then builds the same frequencies as before).
+137. `nam on` (no model loaded) → `0:nam on`; AudioCmds `AddPhrase(0)`, `SetNamEnabled(true)`;
+     message ``NAM input amp on (no model loaded; run `nam <name>`)``.
+138. With an empty NAM cache and no file `nosuch` in the working directory: `nam nosuch` →
+     rejected with the not-found message of `nam.md` 2.5 (with `{v}` and `{n}` both `nosuch`);
+     no rows; next id 0. `nam3 nosuch` → the same rejection (a nam command with the text
+     `nosuch`). `d bayati 44`, `i 0 nam nosuch` → the same rejection; one row.
+139. With the network seam offline (`nam.md` 5) and an empty cache:
+     `nam pin https://example.com/amp.nam as My Amp!` → `0:nam pin https://example.com/amp.nam as My-Amp`
+     (the sanitized name); when the fetch then fails, the row stays.
+140. `nam gain inf` → rejected `bad NAM gain 'inf'; type a number from 0 to 100`; `nam gain 1e1`
+     → `0:nam gain 10`; AudioCmds `AddPhrase(0)`, `SetNamGain(10)`.
+141. `create Zz 1/1 3/x` → rejected `bad ratio '3/x'`; `create Zz 0/1 1/1` → rejected
+     `bad ratio '0/1'`; `create Zz 1/1 3/` → rejected `bad ratio '3/'`; `create 9z 1/1` →
+     rejected `jins name '9z' must be 2 to 32 letters, digits, - or _, starting with a letter`;
+     `create Zz` followed by the 65 ratios `1/1 2/1 3/1 … 65/1` → rejected
+     `a jins has at most 64 ratios`; `create Zz 1/1 3` → `created jins Zz` (3 is 3/1).
+142. `create minor 1/1 9/8 6/5 4/3 3/2 8/5 9/5` → `created jins minor`; then `d minor 44` builds
+     with the custom `minor`, while `d Minor 44` and `d MINOR 44` build with the built-in `Minor`.
+143. `d bayati r+3` → `0:d bayati r+3` with repeat 1 and rhythm [3] (`r+3` is not a repeat; as the
+     third token it is the rhythm).
+144. A phrase of 9 specs `d ba, d ba, d ba, d ba, d ba, d ba, d ba, d ba, d ba` → rejected
+     `a phrase stacks at most 8 ajnas`; `d bayati` followed by a rhythm token of 65 `1`
+     characters → rejected `rhythm '{token}' has more than 64 groups`.
+145. `audition bayati` → `auditioning d Bayati`; AudioCmds `Clear`, `SetBpm(120)`,
+     `SetSustain(1.25)`, `SetVcfBank(default bank)`, `SetFxSettings(default effects)`,
+     `SetVol(1)`, `SetDry(0)`, `SetPaused(false)`, `AddPhrase(preview)`, `SetCurPhrase(0)`; the
+     preview has 18 subdivisions. Then `bpm 999` → rejected `bpm 999 out of range`, no AudioCmd,
+     the audition still playing. Then `save a.mq` → `saved session → a.mq`, no AudioCmd, the
+     audition still playing. Then `bpm 140` → AudioCmds `Clear`, `SetBpm(120)`,
+     `SetSustain(1.25)`, `SetVcfBank(default bank)`, `SetFxSettings(default effects)`,
+     `SetVol(1)`, `SetBusVol(all, 1)`, `SetBusVol(mic, 1)`, `SetBusVol(bass, 1)`,
+     `SetBusVol(kanun, 1)`, `SetBusVol(drums, 1)`, `SetBusVol(sym, 1)`, `SetDry(0)`,
+     `SetPaused(false)` (an empty timeline: no `AddPhrase`, no `SetCurPhrase`), then
+     `AddPhrase(0)`, `SetBpm(140)`; rows `0:bpm 140`; the audition is finished.
+146. A file `s.mq` holding the lines `MAQAM_SESSION_V3` and `P|0|1|d bayati 44`: `load s.mq` →
+     `loaded session ← s.mq`. The same file with a third line `N|1|nam bad`, no file `bad` in the
+     working directory, and `{cache dir}/bad.nam` a file that does not build as a model: the
+     message begins
+     `✗ loaded session ← s.mq; NAM could not load `, both rows are loaded, and the event log ends
+     the interaction with `Loaded`.
+147. While an LLM edit request is in flight: `claude: what is a jins?` → rejected
+     `already asking LLM`; `claude: add d rast 44` → rejected
+     `already asking LLM; wait for the current answer, then try again`.
+148. `res 0.123456789012` → `0:vcf res 0.123456789012` (VALSRC, SHORT64);
+     `d bayati 44`, `i0 vol 0.123456789012` → a row with source `vol 0.12345679` (SHORT32).
+
 ## Appendix A. Language reference (normative text)
 
 The exact text of the language reference shown in the help overlay and given to the LLM. Each
@@ -1656,7 +1851,7 @@ Patterns:
 - `delay on/off | delay time <0.01..2> feedback <0..0.95> mix <0..1>`: turn ping-pong delay on or off and edit delay parameters; `pingpong` is accepted as an alias for delay
 - `cab <vintage|modern|open> [mix <0..1>] | cab off`: apply a portable cabinet impulse response after the live NAM amp; vintage is a warm 4x12, modern is a tight 4x12, and open is an open-back 1x12
 - `fx off`: turn all effects and the cabinet stage off
-- `nam login | nam logout | nam tone3000 ID as name | nam pin URL as name | nam import FILENAME.nam [as name] | nam input left|right|stereo | nam latency left|right | nam search <query> | nam <name|FILENAME.nam|URL> | nam load <name|FILENAME.nam|URL> | nam ls | nam off | nam gain <0..100>`: cache, load, list, or bypass Neural Amp Modeler A1/A2 captures on live mic input; `nam pin URL as name` writes an unambiguous downloadable dependency into the loaded .mq file; `nam login` opens TONE3000 OAuth in a browser while the TUI keeps running; `nam logout` forgets it; do not invent fake NAM paths; use a real local .nam file or URL; import a capture once, then load it later by cached name; `nam ls` browses cached captures plus .nam files in the current directory; `nam search Fender clean A2` searches for real capture pages and direct .nam links; use `vcf mic` to filter the modeled input bus or `vcf all` to filter the final mix
+- `nam login | nam logout | nam tone3000 ID as name | nam pin URL as name | nam import FILENAME.nam [as name] | nam input left|right|stereo | nam latency left|right | nam search <query> | nam <name|FILENAME.nam|URL> | nam load <name|FILENAME.nam|URL> | nam ls | nam off | nam gain <0..100>`: cache, load, list, or bypass Neural Amp Modeler A1/A2 captures on live mic input; `nam pin URL as name` adds a timeline row that records an unambiguous downloadable dependency, which `save` writes into the .mq file like any other row; `nam login` opens TONE3000 OAuth in a browser while the TUI keeps running; `nam logout` forgets it; do not invent fake NAM paths; use a real local .nam file or URL; import a capture once, then load it later by cached name; `nam ls` browses cached captures plus .nam files in the current directory; `nam search Fender clean A2` searches for real capture pages and direct .nam links; use `vcf mic` to filter the modeled input bus or `vcf all` to filter the final mix
 - `create <Name> <ratios...> | delete <Name>`: create or delete a custom jins; ratios use forms like 1/1 9/8 5/4
 
 Nouns:
@@ -1697,12 +1892,17 @@ Nouns:
   - `ls` (aliases: list): list cached NAM captures and .nam files in the current directory
   - `gain` (aliases: drive): input gain before the NAM model; range 0..100; typical 0.5..2; use this to control how hard the amp model is driven
   - `off`: bypass the live input NAM model
-  note: NAM is live input state and is not saved in .mq files
+  note: the loaded NAM model is live input state and is not saved in .mq files; nam timeline rows are saved like other rows
   note: the chain is mic input -> NAM -> cabinet IR -> vcf mic or vcf all -> output
   note: cached captures live under ./.nam unless MAQAM_NAM_CACHE_DIR is set
   note: NAM models have an expected sample rate; set the audio device to that rate if the model sounds wrong
 ```
 
-The only difference from the Rust 72c11f5 text is `range 0..100` (Rust: `range 0..8`) in the nam
-`gain` line (section 17, item 3). The note "NAM is live input state and is not saved in .mq
-files" is reproduced as text although nam rows are saved (`timeline.md`).
+This appendix is the **only** copy of the language reference: the help overlay (`terminal.md`)
+and the LLM system prompt (`services.md` 3.4) refer to it and do not repeat it. It differs from
+the Rust 72c11f5 text in three places, each to agree with this specification: `range 0..100`
+(Rust: `range 0..8`) in the nam `gain` line (section 17, item 3); the `nam pin` note of the nam
+pattern line (Rust: "`nam pin URL as name` writes an unambiguous downloadable dependency into the
+loaded .mq file"; here a pin adds a timeline row and only `save` writes the file, `nam.md` 1.3);
+and the nam noun's first note (Rust: "NAM is live input state and is not saved in .mq files";
+nam rows are saved, `timeline.md` 7.2).
