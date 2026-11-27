@@ -1,0 +1,18 @@
+{
+  "project_id": "03f30c0fba97abc7",
+  "display_name": "maqam2",
+  "root": ".",
+  "book": "book/main.pdf",
+  "dark_book": "book/main-dark.pdf",
+  "book_source": "book/main.tex",
+  "requirements": "spec/Requirements.lean",
+  "protobuf": "spec/Requirements.proto",
+  "protocol": "spec/Maqam.leanfm",
+  "tasks": "spec/tasks.json",
+  "evidence": "reports/",
+  "implementations": [],
+  "references": {
+    "maqam": "~/code/maqam (the live Rust app; read only)",
+    "Maqam": "~/code/leanFM/projects/Maqam (the reverse-engineered spec, impl/rust and impl/zig; read only)"
+  }
+}

@@ -1,0 +1,27 @@
+# this machine's MCP configuration (make mcp writes it)
+.mcp.json
+.claude/settings.local.json
+
+# logs and run output
+logs/
+*.wav
+
+# secrets and personal captures: never in git
+.tone3000-auth.json
+.nam/
+.globals.ml
+.env
+
+# implementation build output
+impl/*/target/
+impl/*/.zig-cache/
+impl/*/zig-out/
+impl/*/build/
+impl/*/__pycache__/
+*.o
+
+# LaTeX intermediates (the PDFs are kept)
+book/*.aux
+book/*.log
+book/*.out
+book/*.toc
