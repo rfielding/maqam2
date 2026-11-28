@@ -115,9 +115,11 @@ most recently installed by a typed command, a finished fetch or a session load.
 
 ### 1.3 What each command does, and its messages
 
-On success each command sets the message line as shown; `✗ {err}` messages are failures. The
-audio commands named here are those of 7.5; a typed state or load command sends them after the
-`AddPhrase` of its row.
+On success each command sets the message line as shown; `✗ {err}` messages are failures. Where
+an `{err}` or `{e}` of this document reports a failed file or directory operation (listing,
+creating, reading, writing, flushing, renaming or removing), it is the OS error text
+(`commands.md` 1.1). The audio commands named here are those of 7.5; a typed state or load
+command sends them after the `AddPhrase` of its row.
 
 - **off**: `enabled = false` (`SetNamEnabled(false)`; the model stays loaded and keeps running,
   7.2). Message `NAM input amp off`.
@@ -138,7 +140,8 @@ audio commands named here are those of 7.5; a typed state or load command sends 
   order; names that are not valid UTF-8 are skipped. Message:
   - both empty: `no NAM captures found; {cache dir} is ready. Run \`nam import URL as name\` to download into it, or \`nam import FILENAME.nam as name\` to cache a local file`
   - otherwise the non-empty parts joined by ` | `: `cached: {a}  {b}…` and `files: {x}  {y}…`
-    (names separated by two spaces).
+    (names separated by two spaces; the `…` stands for the remaining names and is not printed:
+    `cached: amp  bass | files: x.nam`).
   - cache unreadable: `✗ cannot list NAM cache {cache dir}: {err}; create ./.nam or set MAQAM_NAM_CACHE_DIR`;
     current directory unreadable: `✗ cannot list NAM files in current directory: {err}; check directory permissions`.
 - **search q**: runs 3.4 on a worker (never on the UI thread); message
@@ -198,7 +201,9 @@ rows are applied in file order:
    - `pin`/`tone3000` (or `nam <URL>`, treated as `pin <URL> as <name derived from the URL>`):
      if `{cache dir}/{sanitize(name)}.nam` exists it is built and installed; otherwise a fetch
      starts after the load completes (for `tone3000`, after a login when there is no usable
-     token). The name is sanitized here exactly as for a typed command.
+     token). The name is sanitized here exactly as for a typed command; when it is empty (or no
+     cache name can be derived from the URL) nothing is fetched or installed and the load carries
+     the typed command's rejection as a failure detail (table below).
    - `nam v` with `v` not a URL: resolved by 2.5 and installed; if it cannot be resolved the
      session still loads, with the "needs a NAM model" detail of the load message below (the
      unresolved name is kept for the LLM, `services.md`).
@@ -226,6 +231,7 @@ most one, since only the last load-type row supplies a model):
 | started a login (4.2) | `TONE3000 login opened in your browser; maqam-live is still running` |
 | `nam v` that does not resolve | `This score needs a NAM model for “{v}”. What amp or tone should it use?` |
 | a model that does not build (a failure) | `✗ NAM could not load {path}: {err}; use a supported A1/A2 .nam file` |
+| a `pin`/`tone3000` whose name sanitizes to empty, or a `nam <URL>` with no derivable cache name (a failure) | the typed command's rejection (1.3): `✗ NAM pin name is empty`, `✗ NAM tone3000 name is empty`, or `✗ cannot infer a NAM cache name from that URL; run \`nam import URL as name\`` |
 | installed from the cache, or there is none | no detail |
 
 Examples: `loaded session ← db.mq; downloading TONE3000 tone 45896 → mesaboogie`;
@@ -287,8 +293,9 @@ Bounds (upstream had none):
   `.part` is removed and it fails with `NAM download from {url} exceeds 64 MiB; download the .nam file manually and run \`nam import FILENAME.nam as {n}\``.
 - The cache holds at most **1 GiB** (1 073 741 824 bytes) of `.nam` files. Before a write
   starts, the sizes of the regular `*.nam` files in the cache dir other than `{n}.nam` are
-  summed; if that sum plus the new file's size (or 64 MiB when a download's size is not known
-  in advance) exceeds 1 GiB, the write is refused with
+  summed; if that sum plus the new file's size (64 MiB for every download, whose size is never
+  known when the check is made: 2.4 step 2 checks before the GET, so a cache holding more than
+  960 MiB refuses every download) exceeds 1 GiB, the write is refused with
   `NAM cache {cache dir} is full (1 GiB); delete captures you no longer need`. The app never
   deletes or evicts a cached capture by itself.
 
@@ -313,7 +320,9 @@ Steps, all off the UI thread except the messages:
 4. Rename into `{n}.nam` (2.3).
 5. If `load_after`: install the built model (the one built in step 3, i.e. the bytes now in the
    cache) and show the load message of 1.3 with `path = {cache dir}/{n}.nam`. Otherwise message
-   `NAM capture downloaded: {n}`.
+   `NAM capture downloaded: {n}`. A fetch started by an LLM edit that was then rolled back
+   (`services.md` 3.12) installs nothing even with `load_after`: its capture stays in the cache
+   and its message is `NAM capture downloaded: {n}`.
 
 Any failure: the progress line disappears, the NAM status becomes `error`, the message is
 `✗ {err}`. Error texts:
@@ -327,6 +336,10 @@ Any failure: the progress line disappears, the NAM status becomes `error`, the m
 | flush fails | `cannot finish NAM download {part path}: {e}; check file permissions on ./.nam or set MAQAM_NAM_CACHE_DIR` |
 | rename fails | `cannot move NAM download into {dest}: {e}; check file permissions on ./.nam or set MAQAM_NAM_CACHE_DIR` |
 
+A fetch worker that stops unexpectedly (a crash) fails like a transport failure, with
+`{http error}` = `the download stopped unexpectedly`: NAM status `error`, the one-fetch rule
+released, the Fetch interaction ending `DownloadFailed`, `NamFailed` (section 8).
+
 In messages, a TONE3000 `model_url` is shown without its query and fragment (it may be a signed
 URL).
 
@@ -335,7 +348,7 @@ URL).
 For `nam v` / `nam load v` with `v` not a URL:
 
 1. If `v` names an existing regular file (relative to the current directory): it must be at most
-   64 MiB; it is copied into the cache under the name derived from its path (2.2) unless it
+   64 MiB (else `✗ NAM model file is larger than 64 MiB: {v}`, as for `import`); it is copied into the cache under the name derived from its path (2.2) unless it
    already is that cache file (same path text after joining), and the cache copy is loaded.
 2. Otherwise let `stem` be `v` without one trailing `.nam` and `n = sanitize(stem)`; if `n` is
    non-empty and `{cache dir}/{n}.nam` is a regular file, that file is loaded.
@@ -351,8 +364,9 @@ For `nam v` / `nam load v` with `v` not a URL:
 All HTTP goes through the network seam (section 5). Every request:
 
 - HTTP/1.1 over TCP, TLS with certificate verification for `https`; `User-Agent: maqam-live/1.1`.
-- Follows redirects with status 301, 302, 303, 307 and 308 for GET (303 also turns a POST into a
-  GET; a POST is not redirected on 307/308), at most 5 redirects, then fails with
+- Follows redirects with status 301, 302, 303, 307 and 308 for GET (a POST follows only 303,
+  which turns it into a GET; for a POST, 301, 302, 307 and 308 are a final status and so an HTTP
+  error), at most 5 redirects, then fails with
   `too many redirects`. The `Authorization` header is sent only on the first request and is
   never forwarded to a redirect target.
 - Succeeds on a final status 200..299; any other final status is an HTTP error.
@@ -365,7 +379,8 @@ All HTTP goes through the network seam (section 5). Every request:
 at `/error/message`, else at `/error/error/message`, else the body text trimmed; then whitespace
 inside each line collapsed to single spaces, empty lines dropped, and cut to 200 characters. For
 a transport failure (DNS, connect, TLS, timeout, too many redirects, offline seam):
-`request failed: {reason}; check your network connection and try again`.
+`request failed: {reason}; check your network connection and try again`. For an API or HTML body
+over 4 MiB: `response larger than 4 MiB`.
 
 ### 3.2 Encoding helpers
 
@@ -376,7 +391,8 @@ a transport failure (DNS, connect, TLS, timeout, too many redirects, offline sea
   bytes are decoded as UTF-8 with each invalid sequence replaced by U+FFFD. Never fails.
 - `entity_decode(s)`: replace, in this order, every `&amp;` → `&`, `&quot;` → `"`, `&#39;` →
   `'`, `&lt;` → `<`, `&gt;` → `>` (each pass over the result of the previous one).
-- `strip_tags(s)`: drop every character from `<` through the next `>` (inclusive); then
+- `strip_tags(s)`: drop every character from `<` through the next `>` (inclusive; a `<` with no
+  later `>` drops the rest of the text); then
   `entity_decode`; then collapse whitespace inside each line to single spaces and drop empty
   lines.
 
@@ -440,7 +456,8 @@ Used by `nam search` and by the LLM tool of the same name (3.5). Returns a text 
    ```
 
 No HTML or JSON input, however malformed, may make this panic or fail other than with the
-messages above.
+messages above. A search worker that stops unexpectedly (a crash) fails with
+`NAM search failed for \`{q}\`: the search stopped unexpectedly; check your network connection, or paste a direct .nam URL and run \`nam import URL as name\``.
 
 ### 3.5 The LLM tool and automatic research
 
@@ -452,15 +469,17 @@ Its result is `find_nam_captures(query)` (the query trimmed; empty →
 `find_nam_captures needs a non-empty query; ask for a specific amp, artist, or tone`; another
 tool name → ``unknown LLM tool `{name}`; ask again using maqam-live tools only``).
 
-Before an LLM request, the prompt is researched automatically when `needs_research(prompt)`:
-with `l` = ASCII-lowercased prompt, `mentions` = `l` contains `.nam`, ` nam `, `neural amp`,
-`amp model` or `amp capture`, or starts with `nam `, or (contains `tone` and any of `distort`,
-`overdrive`, `fuzz`, `crunch`, `high gain`, `clean`, `bass`, `guitar`); `asks` = `l` contains
-any of `find`, `search`, `browse`, `download`, `add`, `use`, `common`, `get me`, `look up`,
-`lookup`, `where can i get`, `where do i get`, `metallica`, `mesa`, `marshall`, `5150`,
-`soldano`, `rectifier`. When both hold, `q` = the prompt's text between a leading
-`User wants this edit:\n` and the next blank line when that prefix is present, else the whole
-prompt; the prompt sent becomes
+Before an LLM request, the prompt to send (for an edit, the edit prompt of `services.md` 3.7) is
+researched automatically when `needs_research(q)` holds for the **research query** `q`: the
+prompt's text between a leading `User wants this edit:\n` and the next blank line when that
+prefix is present (the performer's own words of an edit), else the whole prompt (a question).
+`needs_research` never looks at the rest of the edit prompt, whose fixed text contains ` nam `
+and `use`. With `l` = ASCII-lowercased `q`, `mentions` = `l` contains `.nam`, ` nam `,
+`neural amp`, `amp model` or `amp capture`, or starts with `nam `, or (contains `tone` and any of
+`distort`, `overdrive`, `fuzz`, `crunch`, `high gain`, `clean`, `bass`, `guitar`); `asks` = `l`
+contains any of `find`, `search`, `browse`, `download`, `add`, `use`, `common`, `get me`,
+`look up`, `lookup`, `where can i get`, `where do i get`, `metallica`, `mesa`, `marshall`,
+`5150`, `soldano`, `rectifier`. When both hold, the prompt sent becomes
 `{prompt}\n\nmaqam-live already performed NAM capture research for this request:\n{find_nam_captures(q)}\n\nUse a researched result directly. Prefer an exact \`nam tone3000 ID as name\` command when one is listed. Otherwise, if there is a direct .nam URL, use \`nam pin URL as name\`. Do not tell the user to browse or research amp models.`
 An error from the research fails the LLM request with that error.
 
@@ -488,7 +507,8 @@ event log.
 ### 4.2 Login (OAuth 2.0 authorization code with PKCE)
 
 `nam login`, or a TONE3000 fetch without a usable token. If a login is already waiting, message
-`TONE3000 login is already waiting in the browser` and nothing else happens. Otherwise message
+`TONE3000 login is already waiting in the browser` and nothing else happens (a `tone3000`
+command then remembers no fetch, 4.5 step 1). Otherwise message
 `TONE3000 login opened in your browser; maqam-live is still running`, the NAM status becomes
 `login`, and a worker runs these steps:
 
@@ -527,7 +547,8 @@ Back on the App: success → save the credentials (failure:
 `✗ TONE3000 login succeeded but credentials could not be saved: {err}`), message
 `TONE3000 login complete`, and a TONE3000 fetch waiting for this login starts (its message then
 replaces this one). Failure → NAM status `error`, message `✗ TONE3000 login failed: {err}` (the
-waiting fetch is dropped).
+waiting fetch is dropped); a login worker that stops unexpectedly (a crash) is a failure with
+`{err}` = `the login stopped unexpectedly`.
 
 ### 4.3 Access token
 
@@ -536,7 +557,8 @@ credentials; if `expires_at > now + 60`, its `access_token`; else, with a `refre
 `https://www.tone3000.com/api/v1/oauth/token` form `grant_type=refresh_token`,
 `refresh_token={…}`, `client_id={stored client_id}`; take `access_token` (required: else
 `TONE3000 refresh returned no access token`), `refresh_token` (keep the old one when absent),
-`expires_at` = now + `expires_in` (default 3600); save and return it. Without a refresh token:
+`expires_at` = now + `expires_in` (default 3600); save and return it (a failed save is
+ignored: the refreshed token is returned and used all the same). Without a refresh token:
 `TONE3000 login expired; run \`nam login\``. Any failure means "no usable token".
 
 ### 4.4 Logout
@@ -549,9 +571,18 @@ Drops a TONE3000 fetch waiting for login, then deletes the credentials file. Mes
 
 For `tone3000 id as n` when `{cache dir}/{n}.nam` is not cached:
 
-1. If another fetch runs: rejected (2.4). If there is no usable token: remember `(id, n)` as the
-   fetch waiting for login and start a login (4.2); stop here.
-2. Start the fetch (2.4 step 1, NAM status `downloading`). On the worker: GET
+1. If another fetch runs: rejected (2.4). The App decides whether there is a usable token from
+   local state, without the network: there is one when `TONE3000_ACCESS_TOKEN` is set, or the
+   stored credentials' `expires_at > now + 60`, or they hold a `refresh_token` (the refresh
+   itself happens on the worker, step 2). If there is no usable token: when a login is already
+   waiting, message `TONE3000 login is already waiting in the browser` and nothing else (no
+   fetch is remembered, the row is added like any accepted load, and a fetch already waiting
+   keeps its place and is answered by that login); otherwise remember `(id, n)` as the fetch
+   waiting for login and start a login (4.2). Stop here.
+2. Start the fetch (2.4 step 1, NAM status `downloading`). On the worker, first `token()` (4.3).
+   If it fails, the fetch stops running (the progress line disappears) and becomes the fetch
+   waiting for login, and a login starts (4.2); when a login is already waiting, it fails
+   instead with `TONE3000 login expired; run \`nam login\``. Otherwise GET
    `https://www.tone3000.com/api/v1/models?tone_id={id}&page=1&page_size=1&architecture=2` with
    `Authorization: Bearer {token}` and `Content-Type: application/json`. The model URL is the
    string at JSON pointer `/data/0/model_url`; missing → fail with
@@ -619,7 +650,7 @@ Activations:
 | `LeakyReLU` | x if x > 0, else `slope·x`; `slope` from `negative_slope`, default 0.01 |
 
 An activation in JSON is a string (the name) or an object `{"type": name}` with an optional
-numeric `negative_slope` (a non-numeric `negative_slope`, or any other shape, is unsupported:
+numeric `negative_slope` (a non-numeric `negative_slope`, `null` included, or any other shape, is unsupported:
 `unsupported model feature: activation: {json}`). Another name →
 `unsupported activation function: "{name}"`.
 
@@ -633,7 +664,7 @@ A `.nam` file is UTF-8 JSON, one object. Members (others ignored):
 | `architecture` | string | yes | `"WaveNet"`, `"LSTM"` or `"SlimmableContainer"`; else `unsupported model architecture: "{a}"` |
 | `config` | object | yes | per architecture |
 | `weights` | array of numbers | yes | flat weight list, consumed in the order below |
-| `sample_rate` | number or null | no | expected input rate; absent or null → 48000 |
+| `sample_rate` | number or null | no | expected input rate; absent or null → 48000; any number is accepted without validation (0, negative, fractional or huge) and kept as a binary64, printed with SHORT64 (`commands.md` 1.2) |
 | `metadata` | any | no | descriptive only (`loudness`, `input_level_dbu`, `output_level_dbu`, `gain`, `name`, `modeled_by`, `gear_make`, `gear_model`, `gear_type`, `tone_type`, `trainer`, `date`, `training`); never affects processing |
 
 maqam does not resample: the model runs at the device's sample rate whatever `sample_rate` says
@@ -641,7 +672,17 @@ maqam does not resample: the model runs at the device's sample rate whatever `sa
 from metadata is applied.
 
 A missing required member, a wrong type, or invalid JSON fails with
-`failed to parse .nam JSON: {detail}`.
+`failed to parse .nam JSON: {detail}`. The JSON is strict RFC 8259: a leading byte order mark is
+invalid JSON; when an object repeats a key, the last occurrence wins. The nesting limit is 128
+levels: a file in which arrays and objects nest to level 128 anywhere (the top-level object is
+level 1; ignored members such as `metadata` count) fails with
+`failed to parse .nam JSON: … nesting too deep`, so at most 127 levels load. A field that 6.4 to
+6.8 use as a count, width, size, kernel, dilation or group (`channels`, `bottleneck`, `dilations`
+entries, `kernel_size`/`kernel_sizes` entries, `groups_input`, `groups_input_mixin` and every
+`groups`, `head_size`, `out_channels`, `input_size`, `condition_size`, `in_channels`,
+`hidden_size`, `num_layers`, post-head `channels`) must be a JSON integer literal (an optional `-`
+and digits, no fraction and no exponent: `16.0` and `1.6e1` are not integers) with a non-negative
+value; anything else is a wrong type.
 
 ### 6.3 Convolution primitive
 
@@ -673,24 +714,29 @@ Each layer-array (A1 fields, then the A2 additions; `n = len(dilations)` layers)
 | `channels` | required, ≥ 1 | residual width `C` |
 | `bottleneck` | `channels`, ≥ 1 | per-layer width `B` |
 | `dilations` | required, non-empty, entries ≥ 1 | one layer per entry |
-| `kernel_size` / `kernel_sizes` | exactly one of the two | scalar for all layers, or a list of length `n`; entries ≥ 1 |
+| `kernel_size` / `kernel_sizes` | exactly one of the two (both or neither → `failed to parse .nam JSON: …`) | either key holds a scalar for all layers or a list of length `n`; entries ≥ 1 |
 | `activation` | required | one activation for all layers, or a list of length `n` |
-| `gating_mode` | — | `"none"`, `"gated"` or `"blended"`, or a list of length `n`; all entries must be equal (else `unsupported model feature: mixed gating modes`) |
+| `gating_mode` | — | `"none"`, `"gated"` or `"blended"`, or a list of length `n`; all entries must be equal (else `unsupported model feature: mixed gating modes`); another string `x` → `unsupported model feature: gating_mode "{x}"`; a non-string value or entry → `failed to parse .nam JSON: …` |
 | `gated` | false | A1: `true` means `"gated"`; ignored when `gating_mode` is present |
 | `secondary_activation` | `Sigmoid` | one activation, or a list of length `n` whose `null` entries mean `Sigmoid`; parsed and checked even when unused |
 | `groups_input` | 1 | groups of the dilated conv |
 | `groups_input_mixin` | 1 | groups of the input mixer |
-| `head` | — | object `{out_channels, kernel_size, bias}`: layer-head width `H`, kernel `KH ≥ 1`, bias (default true) |
+| `head` | — | object `{out_channels, kernel_size, bias}`: layer-head width `H` (required), kernel `KH ≥ 1` (required), bias (default true); a missing required field → `failed to parse .nam JSON: …` |
 | `head_size`, `head_bias` | —, false | used when `head` is absent/null: `H = head_size` (required then), `KH = 1`, bias = `head_bias` |
 | `layer1x1` | `{active: true, groups: 1}` | residual 1×1 |
 | `head1x1` | `{active: false, groups: 1}` | head 1×1; `out_channels` default `C` |
 | 8 FiLM sites | inactive | see below |
 
+For `layer1x1` and `head1x1`, absent and `null` are the same; a given object takes the default
+above for each field it omits (an object without `active` is active for `layer1x1`, inactive for
+`head1x1`); any other value, `false` included, → `failed to parse .nam JSON: …`.
+
 FiLM site objects (`conv_pre_film`, `conv_post_film`, `input_mixin_pre_film`,
 `input_mixin_post_film`, `activation_pre_film`, `activation_post_film`, `layer1x1_post_film`,
 `head1x1_post_film`): absent, null or `false` → inactive; an object → `active` (default true),
 `shift` (default true), `groups` (default 1). All group counts must be ≥ 1 and divide both
-dimensions of their conv (else `unsupported model feature: grouped conv: out ({o}) and in ({i}) must both be divisible by groups ({g})`).
+dimensions of their conv (else `unsupported model feature: grouped conv: out ({o}) and in ({i}) must both be divisible by groups ({g})`;
+a group count of 0 gets this message with `(0)`: it is not a zero dimension of 6.11).
 
 Derived per array: `M = B` for `"none"`, `2B` for `"gated"`/`"blended"`; `HO` = `head1x1`
 `out_channels` (default `C`); head-contribution width `HC = HO` when `head1x1` is active, else
@@ -717,7 +763,8 @@ For each layer-array, in order:
 3. layer head `Conv(HC, H, KH, 1, 1, bias?)`: `H·HC·KH`, then `H` when it has a bias.
 
 Then, if a post-stack head `{channels, out_channels, kernel_sizes, activation}` is present
-(`out_channels` must be 1, at least one kernel, each ≥ 1): for each kernel `k_i`, with
+(`out_channels` must be 1, else `unsupported model feature: post-stack head out_channels ({n}) != 1`;
+at least one kernel, each ≥ 1, else `failed to parse .nam JSON: …` as a zero dimension): for each kernel `k_i`, with
 `cin` = last array's `H` for the first conv, else `channels`, and `cout = out_channels` for the
 last conv, else `channels`: `cout·cin·k_i` weights, then `cout` biases.
 
@@ -781,7 +828,8 @@ then `v = h`. Output `y = hb + Σ_j hw_j·v_j` (j ascending). There is no `head_
 ### 6.8 SlimmableContainer (NAM A2)
 
 `config.submodels`: a non-empty array (else `unsupported model feature: empty SlimmableContainer`)
-of `{max_value: number, model: complete .nam object}`, in ascending `max_value`. The container's
+of `{max_value: number, model: complete .nam object}`, in ascending `max_value` (the order is not
+checked: only that each `max_value` is a number). The container's
 own `weights` is present (normally empty) and unused; its `sample_rate` is the expected rate (the
 submodels' are ignored). Each submodel is built and validated. maqam always runs the **last**
 submodel (the full-width model; the width dial `set_slim_size(v)`, which selects the first
@@ -801,7 +849,9 @@ for every outer array (the outer array 0 still takes `[x]` as its input `s`).
 ### 6.10 Receptive field (informative)
 
 WaveNet: `1` (or the nested model's receptive field) `+ Σ_arrays (Σ_layers (K_l−1)·d_l + KH−1)
-+ Σ_post-head (k_i−1)`; LSTM: 0. The first that many output samples after a reset are a warm-up
++ Σ_post-head (k_i−1)`, with the nested model's receptive field taken literally (an LSTM
+`condition_dsp` gives `0 + …`); LSTM: 0; SlimmableContainer: its last submodel's. The first that
+many output samples after a reset are a warm-up
 transient. Nothing in maqam depends on it.
 
 ### 6.11 Validation and bounds
@@ -811,13 +861,57 @@ and also rejects (category `model config dimensions are too large to be valid` u
 a file over 64 MiB; more than 8 388 608 weights; any channel-like dimension (channels,
 bottleneck, head sizes, `condition_size`, `hidden_size`, post-head channels) over 4096; a kernel
 over 4096; a dilation over 65 536; more than 1024 layers in an array, arrays, LSTM layers, post-
-head convs or submodels; nesting (`condition_dsp`/submodels) deeper than 4; a built model whose
-weights, histories and scratch exceed 67 108 864 floats; a zero dimension (category
-`failed to parse .nam JSON: …`). No `.nam` input may crash the app: every malformed or hostile
-file fails with one of the categories of this section. The error text shown is
+head convs or submodels; nesting (`condition_dsp`/submodels) deeper than 4 (the top-level model
+is depth 0 and each `condition_dsp` or submodel adds 1: four nested levels load, five do not); a
+built model whose weights, histories and scratch exceed 67 108 864 floats; a zero dimension
+(category `failed to parse .nam JSON: …`). No `.nam` input may crash the app: every malformed or
+hostile file fails with one of the categories of this section. The error text shown is
 `{category}{detail}` as in the messages above; the category prefix is exact, the detail free.
 
+**Floats of a built model.** The sum, over every model in its tree (the top-level model, every
+`condition_dsp` and every submodel of a container, the unused ones included), of: its weights
+(the count its config implies, 6.5 and 6.7); its histories (Σ over every Conv of `(K−1)·d·in`);
+and its scratch (per layer-array `input_size + C + 2M + B + HO + HC + H` plus `R` of each active
+FiLM site; per post-stack head conv its `cout`; per LSTM `2N` per layer plus `4N`). A model's
+total (its own plus that of the models nested in it) is checked once its config has passed every
+other check, before its weight count (6.5).
+
+**Order of checks.** A file with several faults gets the message of the first failing check, in
+this order: the file size; the JSON syntax (including 6.2's BOM and nesting rules); the top-level
+members in the order `version`, `architecture` (type), `config` (type), `weights` (type, then the
+8 388 608 bound, then each weight's finiteness, 6.1), `sample_rate`; the architecture name; the
+config's fields in the order 6.4 to 6.8 list them (layer-array fields in the order of the table,
+post-stack head fields as 6.5 lists them; a nested model, when its field is reached, first meets
+the depth bound and is then checked completely in this same order), for each field its presence
+and type, then its zero and too-large checks, then its value checks (unknown names, mixed gating
+modes, and the equalities of `input_size`, `condition_size`, `in_channels`, LSTM `input_size`
+and post-stack head `out_channels`); after all fields the derived checks (the `condition_dsp`
+channel match of 6.9, the head carry, the group counts, the mono output); then the floats bound;
+then the weight count.
+
 ---
+
+### 6.12 The bench capture
+
+`patches/bench-a2.nam` is the capture the bench and the requirement "No missed audio deadline"
+run (7.2): a synthetic model in the A2 format, the size of the standard NAM WaveNet, shared by
+every implementation so they all meet the same workload. It holds no recorded amplifier. It is a
+`SlimmableContainer` (`sample_rate` 48000, `weights` empty) with one submodel (`max_value` 1.0),
+a WaveNet with `head` null, `head_scale` 1.0 and two layer-arrays, each with `condition_size` 1,
+`dilations` 1, 2, 4, …, 512 (ten layers), `kernel_sizes` ten 3s, `activation` `"Tanh"`,
+`gating_mode` `"none"`, `bottleneck` equal to `channels`, and `layer1x1` and `head1x1` absent:
+
+| array | `input_size` | `channels` | `head` |
+|---|---|---|---|
+| 0 | 1 | 16 | `{out_channels: 8, kernel_size: 1, bias: false}` |
+| 1 | 16 | 8 | `{out_channels: 1, kernel_size: 1, bias: true}` |
+
+That is 13 802 weights (6.5). The last is `head_scale`, 1.0. Weight `i` (from 0) of the others is
+drawn from the generator of `synthesis.md` §2 started at `s0`: advance `s` once, then
+`w = (2u − 1) · 0.1` with `u = (s >> 11) / 2^53`, written with six significant digits. The file is
+that JSON on one line (with `version` `"0.5.4"` on both objects and a descriptive `metadata.name`);
+implementations load the file and never regenerate it. On a 82.4069 Hz sine of amplitude 0.5 its
+output peaks near 0.1.
 
 ## 7. Real-time integration
 
@@ -852,7 +946,8 @@ available, `signal-chain.md`):
 An implementation may run the model over each block at once instead of frame by frame (6.6:
 the output stays within the tolerance of section 11). Gain changes and route changes take effect at the next frame. The
 model's cost counts against the audio deadline: the bench (`--nam`) and the requirement "No
-missed audio deadline" use a TONE3000 A2 capture with the sympathetic strings and the reverb on.
+missed audio deadline" use the bench capture `patches/bench-a2.nam` (6.12) with the sympathetic
+strings and the reverb on.
 
 ### 7.3 Status and meters
 
@@ -907,16 +1002,18 @@ when its lines are written.
 
 **Fetch branch** (`eventlog.md` 4): a `nam` part, typed or given in command mode, alone or inside
 `i`/`edit`, that downloads: `nam <URL>` / `nam load <URL>`, `nam import <URL>`, and a `pin` or
-`tone3000` whose capture is not cached.
+`tone3000` whose capture is not cached (except a `tone3000` without a usable token while a login
+is already waiting, 4.5 step 1: a Command interaction).
 
 1. `Fetch` once the command has passed its synchronous checks (1.2): `url` = the URL as typed, or
    `tone3000:{id}`; `name` = the sanitized name.
 2. One `Phrase` per audio command for the row the command adds or replaces (`AddPhrase`,
    `InsertPhrase` or `ReplacePhrase` with its `entry_id`; `nam import` adds no row).
 3. `Download` when the worker starts; for a `tone3000` without a usable token, when the login
-   starts (4.2).
+   starts (4.2). A fetch whose token refresh fails on the worker (4.5 step 2) has already written
+   its `Download` and writes no second one when its login starts.
 4. `Model` once the body is complete and has built as a model (2.4 step 3). Every failure before
-   that point (login, TONE3000 model lookup, cache dir, cache bound, HTTP, transport, `.part`
+   that point (login, token refresh, TONE3000 model lookup, cache dir, cache bound, HTTP, transport, `.part`
    write or flush, body read, the 64 MiB bound, a body that does not build) is `DownloadFailed`,
    then `NamFailed`.
 5. `CacheWrite` at the rename (2.4 step 4); a failed rename is `CacheFailed`, then `NamFailed`.
@@ -929,8 +1026,9 @@ A failed fetch keeps the row of step 2 (1.2).
 `Phrase` lines are the row's `AddPhrase` and then `SetNamModel`), `nam import` of a local file,
 every state command (`AddPhrase`, then its command of 1.3), every utility command (`nam login`,
 `nam search` and `nam latency` end with `Shown` when they start; their later results are messages,
-not log lines), and every command rejected by its synchronous checks, among them a fetch refused by
-the one-fetch rule (`Rejected`, no `Phrase`).
+not log lines), a `tone3000` without a usable token while a login is already waiting (its row's
+`AddPhrase`, then `Shown`), and every command rejected by its synchronous checks, among them a
+fetch refused by the one-fetch rule (`Rejected`, no `Phrase`).
 
 **No lines of their own**: a fetch or login that a session load starts belongs to the load's
 Session interaction, which ends at `Loaded`; a fetch started by a `nam pin`/`nam tone3000` of an
@@ -1103,7 +1201,10 @@ and adds no timeline row.
 
 **C14. Hostile files never crash.** Each of: an empty file, `[]`, `{"weights":{}}`, a config with
 `"channels": 100000`, a `condition_dsp` nested 6 deep, 1 000 000 nested `[`, a 65 MiB file:
-loading fails with a §6.11 category message; the app keeps running.
+loading fails with a §6.11 category message; the app keeps running. The nested `[` give
+`failed to parse .nam JSON: … nesting too deep` (6.2). C1 with a `metadata` of nested arrays
+reaching level 128 (the top-level object is level 1) fails the same way; reaching level 127, it
+loads.
 
 **C15. Sanitization.**
 

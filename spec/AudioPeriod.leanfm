@@ -14,7 +14,11 @@ import LeanFM.Session.Syntax
     the rendered block was handed over, Played or Skipped one nanosecond after Block. The device's
     verdict is exactly: Played iff Block.ts - Pull.ts <= P (in integers, (Block.ts - Pull.ts) *
     rate <= frames * 10^9). The bench (--bench ... --period-log <path>) writes this stream after
-    the run from preallocated arrays, never from the audio thread. -/
+    the run from preallocated arrays, never from the audio thread. Sessions are the block indices
+    "0", "1", ... (block k is the one released at t0 + k * P). The lines are written in time order
+    (by ts), so sessions interleave only around a late block, whose Block and verdict come after
+    the next block's Pull; a ts not greater than the previous line's is bumped to the previous ts
+    plus 1 ns, and the verdict is computed from the ts as written (spec/behavior/terminal.md 1.2). -/
 protocol AudioPeriod (Device, Audio) {
   p: Pull from Device to Audio;
   b: Block from Audio to Device cause p;

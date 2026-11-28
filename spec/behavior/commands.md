@@ -34,6 +34,14 @@ layout, history, command-line arguments).
   an error. Throughout this document, "rejects with `X`" means: the message becomes `✗ X`, and
   nothing else changes (no state, no timeline row, no id consumed, no audio command), unless the
   text explicitly says otherwise.
+- **OS error text**: wherever any document of this specification writes `{os error}`,
+  `<system error>`, `<system error text>`, or a `{reason}` or `{err}` that the operating system
+  reports (a failed file, directory, device or process call), or says "the OS error text", the
+  text is the platform's description of the error number as C's `strerror` gives it for that
+  number (on Linux, ENOENT gives `No such file or directory`), with nothing added: no error
+  number, no ` (os error 2)` or other language- or runtime-specific decoration. Conformance tests
+  that quote such a text quote the `strerror` text. This is the one definition; the other
+  documents point here.
 - **Row** / **entry**: one element of the timeline. Every row has a stable **id** (non-negative
   integer) and a **source** text (`src`). A row is a *phrase*, a *jump* or a *control*.
 - **AudioCmd**: a message from the App to the audio side. Kinds used here: `AddPhrase(row)`,
@@ -148,7 +156,8 @@ settings* of section 6.4, `SetVol(vol)`, one `SetBusVol(target, value)` per bus 
 mic, bass, kanun, drums, sym (all six, whatever their values), `SetDry(dry)`, `SetPaused(paused)`,
 one `AddPhrase` per timeline row in order, then `SetCurPhrase(0)` if the timeline is not empty,
 and marks the audition finished. In the event log these are the interaction's first `Phrase`
-lines (`eventlog.md`).
+lines (`eventlog.md`). An accepted part that changes nothing (`rot` with fewer than 2 rows, `up`
+on the first row, `down` on the last) leaves the audition too, with the same resync.
 
 A part that fails to parse or is rejected leaves the audition playing and sends nothing
 (registry property "A rejected command changes nothing"). So do the clock commands (section 2,
@@ -331,7 +340,9 @@ values only:
 A **tick** happens on the audio side at each sounding subdivision event while playback is not
 paused: after that event's voices are started, every *enabled* VCF partition and every *enabled*
 effect adds each of its steps to its value and clamps the value to the parameter's range
-(section 8.19 and 8.20 ranges). Disabled partitions/effects do not move. The cabinet mix has no
+(section 8.19 and 8.20 ranges): the 32-bit value is widened to 64 bits, the 64-bit step added
+in 64-bit floating point, the sum rounded to the nearest 32-bit value, and that clamped (as
+every other value change is applied, 5.2 and 8.19 step 2). Disabled partitions/effects do not move. The cabinet mix has no
 step: a tick change of `cab mix` is accepted and has no effect at all.
 
 For bpm and sustain there are no steps: Tick(n) and Add(0) simply produce the current value, so
@@ -490,8 +501,11 @@ Otherwise send `QueueNextPhrase(id)` (the audio goes to that row when the curren
 
 ### 8.7 `m` (record)
 
-Syntax per section 3 step 3: `m`, `m<N>`, `m <N>`. If a recording is rendering, or a finished
-recording's result has not yet been collected, reject with `already rendering`. Otherwise start
+Syntax per section 3 step 3: `m`, `m<N>`, `m <N>`. The preconditions of `services.md` 1.2 are
+checked in its order, and the first that fails rejects the line: a recording is rendering, or a
+finished recording's result has not yet been collected (`already rendering`); the timeline has no
+rows (`nothing to record; add a phrase first, then run m again`); then the musical-content,
+length and ffmpeg checks with their messages there. Otherwise start
 an offline render of the timeline repeated N times with the sequence start settings
 (`services.md`), message `◉ rendering {N}×…` (U+25C9, U+00D7, U+2026). When the render finishes the
 message becomes `saved → {path}` or `✗ {error}`. No row.
@@ -515,7 +529,8 @@ repeat 4 with the default rhythm**, `d bayati 12` repeat 12, `d bayati 21` rhyth
 `repeat <n> is too many; a phrase repeats at most r20 (use a jump for longer loops)` (`tuning.md` 4.2).
 
 If nothing remains after removing the suffix (the part was only `r3` or `5`), reject with
-`empty phrase`.
+`empty phrase`. The repeat bound is checked first: a part that is only `r25` is rejected with the
+repeat message above, not `empty phrase`.
 
 **Specs.** Split the remainder on `,` into specs; trim each. Each spec is parsed:
 1. Its first token must be a pitch (`tuning.md` 2.1 owns the rule: a letter `a`-`g` in either
@@ -684,7 +699,10 @@ all rejects `usage: x<N>`; a bad digits reference rejects `usage: x<N> [N …]`.
 
 Execution: process the references in order against a working copy of the timeline, each resolved
 against the copy as it stands at that moment (so `x -1 -1` deletes the last two rows). A
-reference that fails to resolve, or resolves to an id no row has, is collected (as typed). If
+reference that fails to resolve, or resolves to an id no row has, is collected (as typed), except
+a non-negative id that an earlier reference of the same command already deleted from the copy:
+it is skipped, not collected, so a row named twice is deleted once (`x 3 3` deletes row 3 and
+sends one `RemovePhrase(3)`). If
 any reference was collected, reject with `no id {refs}` (the collected references separated by
 single spaces, e.g. `no id 9 12`) and delete nothing. Otherwise apply the deletions, send one
 `RemovePhrase(id)` per deleted row in order, and clear the message. Jumps that target a deleted
@@ -731,7 +749,7 @@ Execution (live, no row, no AudioCmd), in this order: **first write the globals 
 (`timeline.md` 9) with this pitch as its tuneto line and every other live value unchanged; if the
 write fails, reject with
 `could not write {path}; check directory permissions, then try the command again: {os error}`
-and change nothing (the lattice and the stored tuneto setting stay as they were). Otherwise rebase
+(`{os error}` the OS error text, 1.1) and change nothing (the lattice and the stored tuneto setting stay as they were). Otherwise rebase
 the oud lattice so that this pitch sounds at its 12-TET frequency (`tuning.md`; affects phrases
 built afterwards, existing rows keep their frequencies) and store it as the tuneto setting.
 Message `tuneto {tok} → standard MIDI {tok}` where `{tok}` is the pitch's canonical token:
@@ -864,8 +882,9 @@ model, optional value changes):
 2. Effect heads (case-insensitive): flanger = `flanger`/`flange`; chorus = `chorus`/`choir`;
    reverb = `reverb`/`rev`; delay = `delay`/`pingpong`; cabinet = `cab`/`cabinet`. Let `R` be the
    remaining tokens.
-3. `R` is exactly `off`: that effect off. Done.
-4. `R` empty or exactly `on`: that effect on. Done.
+3. `R` is exactly one token `off` (case-insensitive, as in step 1: `reverb OFF`): that effect
+   off. Done.
+4. `R` empty or exactly one token `on` (case-insensitive): that effect on. Done.
 5. Otherwise that effect on, and:
    1. For the cabinet only: if `R[0]` contains no `=` and is not exactly `mix` (case-sensitive), it
       must be a model: `vintage`/`4x12`, `modern`/`tight`, `open`/`1x12`/`open-back`
@@ -1007,7 +1026,8 @@ fifth` is SymDecay(0.999)). Implementations reproduce this.
 | SymChange(c) | SYMSRC(c) (section 9.3) | `SetSympathetic(c)` | SYMSRC(c) |
 
 Note the three spellings for a lone drive: plain gives `sym gain g`, `i` gives `sym drive g`,
-`edit` gives `sym gain g`. What the strings do is in `synthesis.md`.
+`edit` gives `sym gain g`. A session load keeps the key a lone-drive Y record was written with
+(`timeline.md` 7.4), so each spelling round-trips. What the strings do is in `synthesis.md`.
 
 ### 8.22 `nam`
 
@@ -1057,7 +1077,8 @@ Syntax: `audition <Name>` or `audition <root> <Name> [rhythm] [, <root> <Name> .
 after the first whitespace, trimmed, is required, else reject
 `usage: audition <Name> | audition <root> <Name> [, <root> <Name> ...]`.
 - If its first token is a pitch: split it on `,` and parse each piece as a phrase spec (8.8, same
-  rejections).
+  rejections, the stacking bound included: more than 8 pieces reject
+  `a phrase stacks at most 8 ajnas` before any piece is parsed).
 - Otherwise the **whole text** is matched as one jins name (8.8 step 2), else reject
   `unknown maqam '{text}'`; the single spec is root `d` (octave 4) with that jins, source
   `d {RegistryName}`.
@@ -1107,7 +1128,8 @@ reject `no jins '{Name}'`.
 `save [path]`: the path is everything after the first whitespace, trimmed (may contain spaces).
 Without a path the current session path is used; with neither, reject `usage: save <path>`
 (execution-time). Write the session file (`timeline.md`); on success the session path becomes
-this path and the message is `saved session → {path}`; on failure `✗ save failed: {os error}`.
+this path and the message is `saved session → {path}`; on failure `✗ save failed: {os error}`
+(the OS error text, 1.1).
 
 `load <path>`: the path is required, else reject `usage: load <path>` (parse-time). Read and load
 the session (`timeline.md`). On failure: `✗ load failed: {reason}` (reasons in `timeline.md`,
@@ -1721,8 +1743,10 @@ state and AudioCmds. "Rejected X" means the message is `✗ X` and nothing else 
 99. `z` → `⏸ paused`; `z` again → `▶ playing` with AudioCmds `SetCurPhrase(0)`, `SetPaused(false)`.
 100. `start` (empty timeline) → rejected `no phrase id start`.
 101. `d bayati 44`, `d hijaz 44`, `z 1` → `next → phrase 1`; AudioCmd `QueueNextPhrase(1)`.
-102. `m3` → `◉ rendering 3×…`; from another fresh App, `mic` → `◉ rendering 1×…`; `m3` while
-     that render runs → rejected `already rendering`.
+102. With `ffmpeg` on `PATH`: `d bayati 44`, `m3` → `◉ rendering 3×…`; from another fresh App,
+     `d bayati 44`, `mic` → `◉ rendering 1×…`; `m3` while that render runs → rejected
+     `already rendering`. On a fresh App (empty timeline) `m3` → rejected
+     `nothing to record; add a phrase first, then run m again` (`services.md` 1.2).
 103. `tuneto a4` → `tuneto a → standard MIDI a`; no row.
 104. `tuneto h` → rejected `unknown pitch 'h'; type a pitch like c, d, a, or b- after tuneto`.
 105. `create Zz 1/1 9/8 5/4` → `created jins Zz`; `d zz 44` then builds with jins Zz.
@@ -1766,7 +1790,8 @@ Commands (continued):
      `usage: clockout <device>`; `clockin; bpm 100` → rejected `usage: clockin <device>` and no
      rows (the line stops); `Clockin x` → rejected `unknown pitch 'Clockin'`.
 136. With `MAQAM_GLOBALS_PATH` naming a file in a directory that does not exist: `vol 0.7` → the
-     message begins `✗ could not write ` and ends with the system error; vol stays 1.0; no
+     message begins `✗ could not write ` and ends with `: No such file or directory` (the OS error
+     text, 1.1); vol stays 1.0; no
      AudioCmd; the event log has `Command`, `Rejected` and no `Phrase`. Likewise `vol mic 0.5`
      (bus volume stays 1), `dry 25` (dry stays 0) and `tuneto a` (the stored tuneto stays `d`,
      and `d bayati 44` then builds the same frequencies as before).

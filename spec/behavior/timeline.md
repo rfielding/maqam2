@@ -184,10 +184,13 @@ pass 0, with next and exit unknown.
 ### 3.5 Delete (`x`)
 
 `x <ref> [<ref> ...]` or `x<ref> [...]`. A word that is not an integer: `bad id '<word>'` (glued
-ref invalid: `usage: x<N> [N …]`); no ref: `usage: x<N>`. Every ref must name an existing row,
-otherwise nothing is deleted and the message is `no id <r1> <r2> ...` listing the missing refs as
-typed, in order. Otherwise all named rows are deleted (no message); a row named twice is deleted
-once.
+ref invalid: `usage: x<N> [N …]`); no ref: `usage: x<N>`. The refs are resolved in order against
+a working copy of the timeline from which each earlier ref's row is already removed
+(`commands.md` 8.12 owns the rule: `x -1 -1` deletes the last two rows). Every ref must name an
+existing row of that copy, otherwise nothing is deleted and the message is
+`no id <r1> <r2> ...` listing the missing refs as typed, in order; a non-negative id that an
+earlier ref of the same command deleted is not missing but skipped. Otherwise all named rows are
+deleted (no message); a row named twice is deleted once (`x 3 3` deletes row 3).
 
 Playback: rows are removed from the playing copy one by one in the order given. When a removed row
 is before the current row, the current row keeps playing. When the current row itself is removed,
@@ -260,9 +263,11 @@ For every output frame (one sample per channel), before the frame is mixed:
       **PhraseStart**; else if `passes + 1 >= r` and `k + 1 >= T` (the last subdivision of the
       last pass), **Turnaround** when `next != cur`, **CrossPhraseWarning** when `next = cur`.
    3. `pos = pos + 1`. If `pos >= L`: `pos = 0`, `last = none`, `passes = passes + 1`, and the row's
-      melody evolves once (`tuning.md`, section 7). Then, if `passes >= r`: `passes = 0` (publish
+      melody evolves once (`tuning.md`, section 7; an audition row never evolves). Then, if `passes >= r`: `passes = 0` (publish
       passes 0), and `cur` becomes the index of `queued` when it is set and exists (then `queued`
-      is cleared), else `(cur + 1) mod n`; if `cur` changed and this frame has no milestone yet,
+      is cleared), else `(cur + 1) mod n` (a `queued` id that no longer exists is not cleared here:
+      it stays queued, and 4.5's `computed` stays none, until a later `z <ref>`, a resume, a phrase
+      edit or Clear drops it, 5.3); if `cur` changed and this frame has no milestone yet,
       the milestone is **PhraseChange**.
 
 The frame's event and milestone go to the voices (`synthesis.md`): no voice is started while
@@ -389,7 +394,8 @@ order: `Clear`; `SetBpm`, `SetSustain`, `SetVcfBank`, `SetFxSettings` with the A
 its bus volumes); `SetPaused(false)`; `AddPhrase` with the audition row; `SetCurPhrase(0)`.
 
 The audition loops until a part is **accepted** that is not `create`, `audition`, `help` (or `?`)
-or `ls`. When such a part has passed all its checks, and before it sends anything of its own, the
+or `ls`, even one that then changes nothing (`rot` with fewer than 2 rows, `up` on the first row,
+`down` on the last). When such a part has passed all its checks, and before it sends anything of its own, the
 App sends a resync (5.2) of the timeline as it stood before that part: the timeline is restored
 and playback restarts at index 0; then the part's own audio commands follow. In the event
 log the resync's audio commands are that part's first `Phrase` lines (`eventlog.md` 4). A rejected
@@ -557,7 +563,8 @@ cycle without visits: `no musical phrases to render; add a non-control phrase fi
 * `save [<path>]`: the path is the rest of the line, trimmed (it may contain spaces). Without one,
   the session path (the last path saved or loaded) is used; with neither: `usage: save <path>`. The
   file is overwritten with the V3 text (7.2). Success: `saved session → <path>`, and the session
-  path becomes `<path>`. Failure: `save failed: <system error text>`.
+  path becomes `<path>`. Failure: `save failed: <system error text>` (the OS error text,
+  `commands.md` 1.1).
 * `load <path>`: the path is the rest of the line, trimmed; none: `usage: load <path>`. Failure:
   `load failed: <reason>` with the reasons of 7.4–7.7, and then **nothing changes** (timeline,
   ids, registry, settings, NAM state, session path and playback stay as they were). Success: section
@@ -621,7 +628,9 @@ every source the App builds.
 
 ### 7.3 Reading a file: common rules
 
-* The file must be valid UTF-8, else `load failed: <system error text>`; an unreadable file likewise.
+* A file that cannot be read fails with `load failed: <system error text>` (the OS error text,
+  `commands.md` 1.1); a file that is not valid UTF-8 fails with
+  `load failed: stream did not contain valid UTF-8`.
 * Lines are split at LF; a trailing CR is removed (CRLF files load). The first line, trimmed, is the
   header: `MAQAM_SESSION_V3`, `MAQAM_SESSION_V2` or `MAQAM_SESSION_V1`. A file with no line:
   `empty file`; any other header:
@@ -678,14 +687,16 @@ Then each line, in order:
 | `L` | 3 | `vol <v>` or `vol <bus> <v>` (`expected vol line`); source = field 3 verbatim |
 | `D` | 3 | a `dry` command (a parse error as `invalid dry control: <message>`; another command: `expected dry line`); source verbatim |
 | `N` | 3 | a `nam` command (`expected nam line`) that is schedulable (`NAM command cannot be scheduled`); source canonical (`nam.md` 1.2: a pin or tone3000 name sanitized); its model effect: `nam.md` 1.4 |
-| `Y` | 3 | a sym command (`expected sym line`); source canonical |
-| `V` | 5 to 8 | legacy filter record `V\|id\|[target\|]cut\|res\|drive[\|on\|off[\|wave]]`: with 6 or more fields field 3 is the target (`bad vcf target`), else the bank's current focus; then cutoff, resonance, drive as numbers (`bad vcf cutoff`, `bad vcf resonance`, `bad vcf drive`); with 7 or more fields, field 7 (any case) `on`/`true`/`1` or `off`/`false`/`0` (`bad vcf enabled flag`), else on; with 8 fields, field 8 a wave (`bad vcf wave`), else the target's current wave. Becomes a vcf row with canonical source |
+| `Y` | 3 | a sym command (`expected sym line`); source canonical (`commands.md` 8.21), except that a lone drive (SymDrive) keeps the key it was written with, lowercased: `Y\|5\|sym drive 64` has source `sym drive 64` and `Y\|5\|sym gain 64.0` has source `sym gain 64` (the number re-formatted with SHORT32), so the rows of plain, `i` and `edit` all round-trip (7.8) |
+| `V` | 5 to 8 | legacy filter record `V\|id\|[target\|]cut\|res\|drive[\|on\|off[\|wave]]`: with 6 or more fields field 3 is the target (`bad vcf target`), else the bank's current focus; then cutoff, resonance, drive as numbers (`bad vcf cutoff`, `bad vcf resonance`, `bad vcf drive`); with 7 or more fields, field 7 (any case) `on`/`true`/`1` or `off`/`false`/`0` (`bad vcf enabled flag`), else on; with 8 fields, field 8 a wave (`bad vcf wave`), else the change gives no wave and the target keeps its current wave. Becomes a vcf row with canonical source (`commands.md` 9.1) of that change: its target is always given (field 3, or with 5 fields the bank's focus at that line) and written, and without field 8 no `wave` token is written (`V\|3\|900\|0.5\|2` with focus `bass` gives `vcf bass cut 900 res 0.5 drive 2`) |
 | `J` | 4 or 5 | target (`bad jump target`); with 5 fields field 4 is the failure target (`bad jump failure target`); times last (`bad jump times`). Targets are **not** checked against the file: dangling targets and times 1 load |
 | `P` | 4 | field 3 trimmed is the repeat (`bad repeat`; 0 reads as 1); field 4 is the source, kept verbatim, parsed as a phrase (`tuning.md`; its errors as the message; another command: `expected phrase command`). The source's own repeat suffix is ignored: the record's repeat counts |
 | anything else | | `malformed V3 record` |
 
-Numbers in B, S and legacy V fields are trimmed and read as decimal floating point: optional sign,
-digits with an optional fraction, optional exponent (`+20`, ` 400 `, `1e2` are numbers).
+Numbers in B, S and legacy V fields are trimmed and read with the FLOAT grammar of `commands.md`
+1.3, as FLOAT64: optional sign, digits with an optional fraction, optional exponent (`+20`,
+` 400 `, `1e2` are numbers), or `inf`, `infinity` or `nan` (any case, optional sign), which are
+numbers and are then out of range (`B|1|nan` gives `bpm out of range`, not `bad bpm`).
 
 **Legacy ids**: each bare NAM row and plain control line takes the smallest id that is neither
 reserved nor already taken in this file, scanning upward from the previous legacy id. A file
@@ -812,7 +823,7 @@ The live settings — master volume, the six bus volumes (`all`, `mic`, `bass`, 
 
   If the write fails the command is **rejected** with
   `could not write <path>; check directory permissions, then try the command again: <system error>`
-  and nothing changes: the live value, the audio side and the tuning base stay as they were, no
+  (`<system error>` the OS error text, `commands.md` 1.1) and nothing changes: the live value, the audio side and the tuning base stay as they were, no
   audio command is sent, and the event log ends the interaction with `Rejected` (`eventlog.md` 4).
   The file on disk is whatever the failed write left; the next successful write replaces it.
 * Read once at startup, after the tuning base is set to 293.6648 and before audio starts. A missing
@@ -820,7 +831,8 @@ The live settings — master volume, the six bus volumes (`all`, `mic`, `bass`, 
   is parsed as a command and must be `vol <v>`, `vol <bus> <v>`, `dry <p>` or `tuneto <pitch>`
   (applied in order; tuneto rebases the lattice). A parse error: `<path> line <N>: <message>`;
   another command: `<path> line <N>: globals only support vol, dry, and tuneto`; an unreadable file:
-  `could not read <path>; check file permissions or remove the file, then restart maqam-live: <system error>`.
+  `could not read <path>; check file permissions or remove the file, then restart maqam-live: <system error>`
+  (the OS error text, `commands.md` 1.1).
   The first error stops reading (earlier lines stay applied) and is shown as the startup message.
   Then the audio side receives the master volume, every bus volume not equal to 1, and dry.
 * Because the file always ends with a `tuneto` line, once it has been written the next start uses
@@ -997,8 +1009,10 @@ has 4 subdivisions.
     (7.8).
 24. Trace, `P|0|2|d bayati 22`, `J|1|0|3`, `S|5|2`, `P|2|1|g hijaz 22`, `J|4|2|0`:
     0:0K/PS 1:0S 2:0K 3:0S 4:0K 5:0S 6:0K 7:0S/CW 8:0K/PS ... 15:0S/CW 16:0K/PS ... 23:0S/TA 24:C
-    25:2K/PS 26:2S 27:2K 28:2S/CW 29:2K/PS ...; jump counter of row 1: 1 after frame 7, 2 after
-    frame 15, 0 after frame 23; frame 0 plays 293.6648, frame 25 plays 391.5531.
+    25:2K/PS 26:2S 27:2K 28:2S/CW 29:2K/PS ...; jump counter of row 1 (written when the jump
+    row is resolved at the start of a frame, 4.2 step 2): 0 through frame 7, 1 once frame 8 has
+    been processed, 2 once frame 16 has been processed, 0 once frame 24 has been processed;
+    frame 0 plays 293.6648, frame 25 plays 391.5531.
 25. Trace with a failure target, `P|0|1|d bayati 22`, `J|1|0|3|2`, `P|2|1|g hijaz 22`,
     `P|3|1|c rast 22`: 0:0/PS 3:0/CW 4:0/PS 7:0/TA 8:3/PS 11:3/TA 12:0/PS 15:0/CW 16:0/PS 19:0/TA
     20:3/PS; row 2 never plays.
@@ -1049,7 +1063,7 @@ has 4 subdivisions.
     `sym decay 0.9998999834060669`, `nam gain 0.30000001192092896`; a binary32 cutoff would give
     `cut 1000`). The NAM gain is 0.3 at once, before playback reaches row 5 (3.3).
 40. Globals written first. `MAQAM_GLOBALS_PATH=/nonexistent-dir/g.ml`: `vol 0.5` →
-    `✗ could not write /nonexistent-dir/g.ml; check directory permissions, then try the command again: <system error>`;
+    `✗ could not write /nonexistent-dir/g.ml; check directory permissions, then try the command again: No such file or directory`;
     the live volume is still 1, no audio command was sent, and the event log has `Command`,
     `Rejected`. `tuneto a` is rejected the same way and `hz(d4)` stays 293.6648; `dry 25` and
     `vol kanun 1.5` likewise change nothing.

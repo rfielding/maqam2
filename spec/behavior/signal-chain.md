@@ -232,7 +232,11 @@ Whenever the processor receives settings (SetFxSettings, an FX change, an F| row
 2. If reverb decay changed, recompute the reverb's gains (3.5).
 3. If the reverb was off and is now on, clear the reverb state (3.5).
 4. If the cabinet model changed, rebuild the impulse response and clear the cabinet history (3.6).
-   This applies on every path, F| rows included (see Gaps closed).
+   This applies on every path, F| rows included (see Gaps closed). "Changed" compares the received
+   model with the model the cabinet processor uses now (its impulse response), not with the
+   previous settings: after ResetSessionState (which restores the default settings, model
+   vintage, but keeps the processor's model) a `SetFxSettings` naming vintage rebuilds the
+   response when the processor still uses another model.
 
 The flanger, chorus and ping-pong keep their buffers, positions and LFO phases when they are
 turned off and on again (a stale tail can sound); the cabinet keeps its history. ResetSessionState
@@ -632,6 +636,8 @@ no network, the session's NAM rows kept as rows without NAM effect), except:
 2. **NAM.** With `--nam <capture.nam>` the capture is loaded (`nam.md` 6) and installed with
    `SetNamModel` before the first block: NAM is enabled and active, gain 1, route both, so the
    same signal goes into the NAM capture and `live` is its output. Without `--nam`, NAM is off.
+   A capture that cannot be read or does not build ends the bench before the run with exit 1
+   (`terminal.md` 1.2, 1.5).
 3. **Sympathetic strings and reverb.** After loading the session and before the first block, the
    bench executes the command lines `sym on` and `reverb on`, in that order, once, as typed
    commands (`commands.md`: each appends its control row and sends its audio commands). Session
@@ -643,7 +649,7 @@ no network, the session's NAM rows kept as rows without NAM effect), except:
 Performance is required in every tier and is not traded for fidelity to a reference:
 
 - The callback never blocks, allocates, frees or takes a lock (6.4, 7).
-- `--bench <session> --frames 64 --rate 48000 --nam <a NAM A2 capture>`, with the input, the
+- `--bench <session> --frames 64 --rate 48000 --nam patches/bench-a2.nam`, with the input, the
   sympathetic strings and the reverb of 6.5, reports `deadline_misses` 0: no block of protocol
   `AudioPeriod` is Skipped (registry proof "No missed audio deadline").
 - The reference algorithms of this document, `synthesis.md` and `nam.md` fix what is heard, not
@@ -701,7 +707,7 @@ The audio thread publishes through atomics with relaxed ordering (never a lock):
 | input level left, right | peak `|in_l|`, `|in_r|` since the last publication, as `round_down(min(peak, 4) * 1000000)` (u32) | every `10 * sr` frames processed |
 | NAM output level | peak `|live|` (4.2 step 7) likewise | same |
 | latency left, right (us) | the smoothed capture-to-playback latency, `max(1, round(ms * 1000))`; 0 = unknown | same, when an estimate exists |
-| NAM active, NAM status | 7 | when a NAM command is applied |
+| NAM active, NAM status | 7 | when a NAM command is applied, and when an N row reached in playback applies (`timeline.md` 4.4: it changes `enabled`), with the same values as `SetNamEnabled` |
 | underruns | 6.3 | at each underrun |
 | current row, subdivision, plays, next/exit row, jump value | `timeline.md` | per frame |
 
@@ -719,7 +725,7 @@ latency measurement is answered with `measured_ms` of the next frame taken, or w
 |---|---|---|
 | an output sample outside [-1, 1] | final clamps 4.4 steps 8 to 10 | C18, C21 |
 | block, allocate or free in the callback | preallocation, try-receive, release to the app | run sessions through the callback with a failing allocator |
-| a missed audio deadline at 64 frames and 48 kHz with NAM A2, the strings and the reverb | 6.6: nothing blocking in the callback, preallocation, cheaper comparable algorithms where needed | C38 |
+| a missed audio deadline at 64 frames and 48 kHz with the bench capture (`nam.md` 6.12), the strings and the reverb | 6.6: nothing blocking in the callback, preallocation, cheaper comparable algorithms where needed | C38 |
 | a reverb nonlinearity, feedback gain >= 1, shared lines | 3.5 requirement 3 (reference: `g_i < 1`, Householder matrix, separate lines) | C14, C17, C33 |
 | a reverb tail that ignores its decay | 3.5 requirement 1 | C31 |
 | a sparse or narrow reverb | 3.5 requirement 2 | C32 |
@@ -943,5 +949,5 @@ command lines `sym on` and `reverb on` have run as typed (their rows follow the 
 so the strings and the reverb are on at the first frame; with `--nam` the NAM status is `on`.
 
 **C38 deadline.** For each session in `patches/`: `--bench <session> --seconds 60 --frames 64
---rate 48000 --nam <a NAM A2 capture> --period-log <path>` prints `deadline_misses` 0, and the
+--rate 48000 --nam patches/bench-a2.nam --period-log <path>` prints `deadline_misses` 0, and the
 period log conforms to protocol `AudioPeriod` with no Skipped block.

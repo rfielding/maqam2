@@ -133,7 +133,8 @@ playback spawns nothing (the sequencer still advances, `timeline.md`).
 | 2 | kanun | root * 0.5 | S * 2.0 | 0.14 |
 
 3.3.2 Sub-bass ladder: `P = min(total_subdivs * sub * repeat, 3.0)` (f64, left to right, with the
-phrase's subdivision count and repeat count). For `(factor, gain)` in order (1.0, 0.04), (0.5,
+subdivision count and repeat count of the timeline entry that is current after the frame's tick,
+the same entry that gives `scale` and `root`, 3.2, also when the bar wraps in that frame). For `(factor, gain)` in order (1.0, 0.04), (0.5,
 0.10), (0.25, 0.15), (0.125, 0.11), (0.0625, 0.06), (0.03125, 0.02): `f = root * factor`; if
 `f < 8.0` stop the ladder; otherwise spawn bass with freq `f`, sus `P`, that gain, pan 0.
 
@@ -198,7 +199,7 @@ exactly, `freq_hz` to 1e-6 relative.
 ## 4. Melody evolution (the only consumer of E)
 
 After every completed play of a phrase (each bar wrap, `timeline.md`), the live engine evolves
-that phrase's bar; the recorder does the same after each rendered play. A bar has `groups` (the
+that phrase's bar (never the audition row's, `tuning.md` 7); the recorder does the same after each rendered play. A bar has `groups` (the
 rhythm group sizes), `frequencies` (n_freq values), `group_degrees` (n = len(groups) + 1
 waypoints), and from them `degrees` and the events. The build of a phrase (`tuning.md`) uses the
 same two helpers:
@@ -349,7 +350,9 @@ the reference's.
   `harmony` none (at most 8 components `(ratio 1/4..4, weight 0..512)`).
 - A sym command without a partition applies decay, gain and amount to all four partitions and
   its on/off to the master enable; with a partition, to that partition only (on/off sets that
-  partition's `enabled`). `mic|kanun|bass|drums <n>` set that partition's amount. `interval`/`up`
+  partition's `enabled`). `mic|kanun|bass|drums <n>` set that partition's amount. On one line
+  `amount` is applied first and the per-partition sends after it, whatever their written order
+  (`sym amount 2 mic 0.5` leaves mic at 0.5 and kanun, bass and drums at 2). `interval`/`up`
   /`down` set `interval` (down: 1/ratio) and clear `harmony`; `harmony` sets `harmony`; when one
   line has both, interval is applied first. Either retunes the bank (7.2). (Syntax: `commands.md`.)
 - The session reset replaces the bank with a new one in this default state (no modes). Clear does
@@ -371,7 +374,9 @@ with weight 1.0 (the taraf's fourth and fifth). With harmony: `W = max(sum of ma
 
 **Partials.** Start with an empty candidate list (capacity 576, G6). For each `(frequency, weight)`
 in order: `w = max(weight, 0)`; skip if `w <= 1.1920929e-7` (f32 epsilon), if the frequency is not
-finite, or if it is not greater than 0 (G6). `h = f32(frequency)`; while `h >= 320` halve it;
+finite, if it is not greater than 0, or if `f32(frequency)` is infinite or 0 (a finite f64 beyond
+binary32's range or below its smallest subnormal, which would never fold) (G6).
+`h = f32(frequency)`; while `h >= 320` halve it;
 then while `h < 320` double it (so 320 <= h < 640). For `(k, c)` in order (1, 1.00), (2, 0.92),
 (3, 0.78), (4, 0.66), (5, 0.56), (6, 0.46), (8, 0.38), (10, 0.30), (12, 0.24): `q = h * k` (f32);
 skip if `q > 4500`; `c' = c * w` (f32); if some candidate `(f, a)` has

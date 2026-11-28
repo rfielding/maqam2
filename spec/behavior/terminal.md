@@ -73,7 +73,9 @@ maqam-live --render <session.mq> --cycles <n> --rate <hz> --wav <out.wav> [--ons
 The argument after `--render` is the session path. The rest come in `<flag> <value>` pairs in any
 order; the allowed flags are exactly `--cycles`, `--rate`, `--wav`, each required once, and
 `--onsets`, optional (a repeated flag: the first occurrence wins). `--cycles` and `--rate` are
-positive decimal integers, `--wav` and `--onsets` non-empty paths. The render reads the session,
+positive decimal integers, `--rate` at most 16 777 216 (2^24, the largest rate whose binary32
+`sr_f` is exact, `signal-chain.md` 0.1; a larger rate is a usage error, 1.5), `--wav` and
+`--onsets` non-empty paths. The render reads the session,
 renders exactly the frames of n cycles as `timeline.md` 6.2 defines them, rounded up to whole
 64-frame blocks and at most 600 s (`services.md` 2.3 owns the stop rule; there is no other), without
 opening any audio device or the terminal, writes a 32-bit float mono WAV and exits 0. Within one
@@ -101,12 +103,42 @@ maqam-live --bench <session.mq> --seconds <s> --frames <n> --rate <hz> [--nam <c
 ```
 
 Same pairing rule; allowed flags `--seconds`, `--frames`, `--rate` (required) and `--nam`,
-`--period-log` (optional). `--seconds` is a decimal number with 0 < s <= 600; `--frames` and
-`--rate` are positive integers (the comparison between implementations uses `--frames 64 --rate
-48000`). The bench runs the live audio path against a null device and prints one JSON line on
-stdout, then exits 0; its timing rules, the JSON fields and the period log are defined in the
-registry's "Observable hooks" section and in `signal-chain.md`. Its live input and what it
-applies once after loading the session are the bench input of `signal-chain.md` 6.5 (an
+`--period-log` (optional). `--seconds` is a decimal number with 0 < s <= 600; `--frames` is a
+positive integer at most 1 048 576 and `--rate` a positive integer at most 16 777 216 (as for
+`--render`); a larger value of either is a usage error (1.5). The comparison between
+implementations uses `--frames 64 --rate 48000`. The bench runs the live audio path against a
+null device and prints one JSON line on stdout, then exits 0; its timing rules, the JSON fields
+and the period log are defined in the registry's "Observable hooks" section (markdown
+`comparison`) and in `signal-chain.md`, and their exact forms here.
+
+**Blocks.** The bench runs `callbacks = max(1, ceil((seconds × rate) / frames))` blocks, computed
+in binary64 (`--seconds 60 --frames 64 --rate 48000`: exactly 45 000).
+
+**The JSON line.** The members, in this order: `frames`, `rate`, `callbacks`, `deadline_misses`
+(JSON integers); `callback_p50_us`, `callback_p99_us`, `callback_max_us`,
+`release_late_max_us`, `slack_min_us` (JSON numbers in microseconds written with exactly one
+decimal, `{:.1}` of section 0: `12.3`, `-4.0`); `realtime` (a JSON string: `fifo`, `rtkit`, `mach`
+or `none`); `memory_locked` (a JSON boolean). The percentiles are by nearest rank over the
+`callbacks` block times sorted ascending, 0-based: p50 = `sorted[ceil(0.50 × n) − 1]`, p99 =
+`sorted[ceil(0.99 × n) − 1]`, n = `callbacks`.
+
+**The period log** (`--period-log <path>`), written after the run: the stream of protocol
+`AudioPeriod` (`spec/AudioPeriod.leanfm`) in the event log's line format (`eventlog.md` 2), roles
+`Device` and `Audio`, no `fields`. Block k (k = 0, 1, …, `callbacks` − 1), released at
+t0 + k × P (P = frames / rate), is session `"k"` (decimal string): `Pull` (Device → Audio, `ts`
+the release), `Block` (Audio → Device, cause `Pull`, `ts` the hand-over), then `Played` or
+`Skipped` (Device → Audio, cause `Block`, `ts` = Block's `ts` + 1). All lines are written in time
+order, so sessions interleave only around a late block (its `Block` follows the next block's
+`Pull`); a `ts` not greater than the previous line's becomes the previous `ts` + 1 (ties keep the
+earlier block's line first), and the verdict is computed from the `ts` as written: `Played` iff
+(Block.ts − Pull.ts) × rate ≤ frames × 10^9.
+
+**`--nam` failures.** Before the run (nothing is printed on stdout): a capture that cannot be
+read gives `maqam-live: could not read <path>: <reason>` and one that does not build
+(`nam.md` 6.11) gives `maqam-live: could not load <path>: <error>`, `<error>` the model error
+text `{category}{detail}`; both exit 1 (1.5).
+
+The bench's live input and what it applies once after loading the session are the bench input of `signal-chain.md` 6.5 (an
 82.4069 Hz sine, through the `--nam` capture when one is given; then `sym on` and `reverb on`, as
 typed commands). The JSON line is the only stdout output. With `MAQAM_EVENT_LOG` set, the
 bench logs its session load as session 1 of the Session branch (`eventlog.md`).
@@ -160,15 +192,17 @@ Command mode then:
 | TUI: no audio output device, or it cannot be opened | stderr | `Error: <reason>` (`<reason>` is `no audio output device` when there is none) | 1 |
 | TUI: the terminal cannot be put in raw mode or drawn | stderr | `Error: <reason>` (after restoring the terminal) | 1 |
 | Command mode, whatever the commands did | stdout / stderr | 1.3 | 0 |
-| Hook usage wrong: unknown flag, flag without value, missing required flag, value not a positive number, `--seconds` not in (0, 600] | stderr | the usage line of the hook, exactly the synopsis above prefixed with `usage: ` and with `--frames 64 --rate 48000` written literally for the bench: `usage: maqam-live --render <session.mq> --cycles <n> --rate <hz> --wav <out.wav> [--onsets <path>]` / `usage: maqam-live --bench <session.mq> --seconds <s> --frames 64 --rate 48000 [--nam <capture.nam>] [--period-log <path>]` | 2 |
+| Hook usage wrong: unknown flag, flag without value, missing required flag, value not a positive number, `--seconds` not in (0, 600], `--rate` above 16 777 216, `--frames` above 1 048 576 | stderr | the usage line of the hook, exactly the synopsis above prefixed with `usage: ` and with `--frames 64 --rate 48000` written literally for the bench: `usage: maqam-live --render <session.mq> --cycles <n> --rate <hz> --wav <out.wav> [--onsets <path>]` / `usage: maqam-live --bench <session.mq> --seconds <s> --frames 64 --rate 48000 [--nam <capture.nam>] [--period-log <path>]` | 2 |
 | Hook: session file cannot be opened or read | stderr | `maqam-live: could not read <path>: <reason>` | 1 |
 | Hook: session read but does not load | stderr | `maqam-live: could not load <path>: <message>`, where `<message>` is `timeline.md`'s load error text without its `load failed: ` prefix (example: `maqam-live: could not load s.mq: line 3: duplicate id 0`) | 1 |
 | Render: WAV or onsets file cannot be written | stderr | `maqam-live: could not write <path>: <reason>` (the path of the file that failed) | 1 |
 | Bench: period log cannot be written | stderr | `maqam-live: cannot write <path>: <reason>` | 1 |
+| Bench: `--nam` capture cannot be opened or read | stderr | `maqam-live: could not read <path>: <reason>` | 1 |
+| Bench: `--nam` capture does not build | stderr | `maqam-live: could not load <path>: <error>`, `<error>` the model error text of `nam.md` 6.11 (`{category}{detail}`, example `maqam-live: could not load x.nam: failed to parse .nam JSON: …`) | 1 |
 
-`<path>` is the path as given on the command line. `<reason>` texts come from the operating
-system and are not fixed, nor is a `<message>` that `timeline.md` itself takes from the system (a
-file that is not valid UTF-8).
+`<path>` is the path as given on the command line. A `<reason>` is the OS error text
+(`commands.md` 1.1: C's `strerror` text, nothing added); a session that is not valid UTF-8 is a
+load error with the fixed text of `timeline.md` 7.3 (`maqam-live: could not load <path>: stream did not contain valid UTF-8`).
 
 ## 2. Startup and shutdown
 
@@ -1068,7 +1102,10 @@ and nothing playing (cur = 0, plays = 0, next and exit = none).
     and `maqam-live --bench s.mq --seconds 2 --speed 2` each print their usage line on stderr and
     exit 2 (the render's is
     `usage: maqam-live --render <session.mq> --cycles <n> --rate <hz> --wav <out.wav> [--onsets <path>]`);
-    `--bench s.mq --seconds 601 --frames 64 --rate 48000` exits 2.
+    `--bench s.mq --seconds 601 --frames 64 --rate 48000` exits 2, and so do
+    `--bench s.mq --seconds 1 --frames 1048577 --rate 48000`,
+    `--bench s.mq --seconds 1 --frames 64 --rate 16777217` and
+    `--render s.mq --cycles 1 --rate 16777217 --wav o.wav`.
 25. **Jins color**: the key `1/1` gives h = (2166136261 * 16777619 mod 2^32) XOR 0x31, and so on per
     byte; the color is computed by 3.8 (an implementation's test checks its function against
     three keys computed by hand from that definition).
@@ -1079,7 +1116,8 @@ and nothing playing (cur = 0, plays = 0, next and exit = none).
 28. **Render load failure**: `s.mq` holding `MAQAM_SESSION_V3`, `P|0|1|d bayati 4444`,
     `P|0|1|d rast 332`: `maqam-live --render s.mq --cycles 1 --rate 48000 --wav o.wav` writes
     exactly `maqam-live: could not load s.mq: line 3: duplicate id 0` to stderr, writes no WAV and
-    exits 1. A missing `s.mq` gives `maqam-live: could not read s.mq: <reason>` and exit 1.
+    exits 1. A missing `s.mq` gives `maqam-live: could not read s.mq: No such file or directory`
+    and exit 1.
 29. **Onsets**: `s.mq` holding `MAQAM_SESSION_V3`, `P|0|1|d rast 22` (rhythm 2 2: kick, snare,
     kick, snare; one subdivision is 12 000 frames at bpm 120 and 48 kHz):
     `--render s.mq --cycles 1 --rate 48000 --wav o.wav --onsets o.jsonl` writes a WAV of 48 000

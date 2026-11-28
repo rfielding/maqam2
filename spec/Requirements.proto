@@ -49,4 +49,4 @@ message Download { string url = 1; string name = 2; }
 message ModelBytes { string name = 1; uint64 bytes = 2; }
 message DownloadFailed { string reason = 1; }
 message CacheWrite { string name = 1; }
-message NamLoaded { string name = 1; uint32 sample_rate = 2; }
+message NamLoaded { string name = 1; string sample_rate = 2; } // the model's rate as the load message prints it (nam.md 1.4)

@@ -16,7 +16,8 @@ every implementation.
 
 - `spec/` the specification: `Requirements.lean` (observable requirements), `Maqam.leanfm` and
   `AudioPeriod.leanfm` (protocols), `Requirements.proto`. Shared by every implementation.
-- `patches/` the `.mq` session files. Shared: every implementation loads the same files.
+- `patches/` the `.mq` session files and the bench NAM capture `bench-a2.nam`. Shared: every
+  implementation loads the same files.
 - `docs/` and `book/` the documents. Shared.
 - `impl/<name>/` one implementation: source code, its build, its tests, and its
   `Implementation.lean` mapping requirements to that source. Nothing else.

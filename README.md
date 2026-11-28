@@ -30,15 +30,17 @@ http://127.0.0.1:8080.
 | Path | What | Shared |
 |---|---|---|
 | `spec/` | requirements, protocols, proto | yes |
-| `patches/` | `.mq` session files | yes |
+| `patches/` | `.mq` session files, the bench NAM capture | yes |
 | `docs/`, `book/` | documents | yes |
 | `impl/<name>/` | one implementation's source, build, tests and mapping | no |
 | `logs/events.log` | the event log the implementations write | (not in git) |
 
 ## Status
 
-`spec/` is the earlier reverse-engineered draft from LeanFM's `projects/Maqam`. It is being
-completed against the live app in `~/code/maqam` before any implementation is generated.
-`impl/` is empty.
+The specification is complete enough to generate an implementation from: `spec/Requirements.lean`
+(the registry), the behavioral documents in `spec/behavior/` (start with its `README.md`), the
+protocols `spec/Maqam.leanfm` and `spec/AudioPeriod.leanfm`, and the book (`book/main.pdf`, the
+overview and reading guide). Implementations are listed in `manifest.json`; each place an
+implementation has to guess is fixed in the specification first.
 
 `make check` runs the spec check and then every implementation's own `make check`.

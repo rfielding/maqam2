@@ -183,6 +183,7 @@ requirements {
   -- blocking and crashing are not messages of MaqamLive
   "The audio callback never blocks" => sorry;
   "No input crashes the app" => sorry;
-  -- needs a failed worker thread: (stronglyImplies (on Record) (allUnless (not stop) (or (on RecordDone) (on RecordFailed)))) with the Recorder allowed to crash
+  -- needs a failed worker thread: (stronglyImplies (on Record) (allUnless (not stop) (or (on RecordDone) (on RecordFailed)))) with the Recorder allowed to crash;
+  -- every worker (record, LLM, NAM fetch, search, login) that crashes reports its ordinary failure (behavior-services 1.11 and 3.9, behavior-nam)
   "A request is answered when its worker thread dies" => sorry;
 }

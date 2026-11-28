@@ -304,7 +304,8 @@ removed (`d bayati 4444 R2` has the body `d bayati 4444`). If the body is then e
 `empty phrase` (lines `r3`, `5`).
 
 Bound: a repeat larger than 20 is rejected:
-`repeat <n> is too many; a phrase repeats at most r20 (use a jump for longer loops)`.
+`repeat <n> is too many; a phrase repeats at most r20 (use a jump for longer loops)`. The bound is
+checked before the empty-body rule: the line `r25` gives the repeat message, not `empty phrase`.
 
 Consequences performers meet: `d bayati 4` is d Bayati played 4 times with the remembered rhythm
 (the `4` is a repeat, not a rhythm); `d bayati 12` likewise repeats 12 times; `d bayati 000` is one
@@ -419,7 +420,8 @@ S348.0472 S320.3616 S320.3616.
 
 After every completed play of a phrase row (each repeat, `timeline.md`), the audio side evolves that
 row's waypoints, so later plays vary. Evolution changes only the playing copy: the App's timeline,
-the saved session and a resync keep the waypoints the phrase was built with.
+the saved session and a resync keep the waypoints the phrase was built with. The audition row
+(section 8) never evolves: its walk loops unchanged and its plays draw nothing from `E`.
 
 ### 7.1 The random stream
 
@@ -467,14 +469,15 @@ Draws happen exactly where written, left to right, and nowhere else. Example fro
 `audition <root> <Name> [rhythm] [, <root> <Name> ...]` (used when the first word after `audition`
 is a pitch) plays the stacked scale. Errors: no argument
 `usage: audition <Name> | audition <root> <Name> [, <root> <Name> ...]`; unknown name
-`unknown maqam '<rest>'`; spec errors as in 4.3.
+`unknown maqam '<rest>'`; spec errors as in 4.3, including its bound of 8 stacked specs
+(`a phrase stacks at most 8 ajnas`).
 
 The scale is built as in section 5 (P = 4, rhythms resolved with a default of `1`, the remembered
 rhythm neither used nor changed). It then plays degrees `0,0,1,1,...,n-1,n-1` followed by
 `n-2,n-2,...,0,0` (each degree twice; the descent only when `n > 1`), each as a group of one
 subdivision, so every note is a snare. `audition bayati` plays 293.6648 ×2, 320.3616 ×2,
 348.0472 ×2, 391.5531 ×2, 440.4972 ×2, 391.5531 ×2, 348.0472 ×2, 320.3616 ×2, 293.6648 ×2 and
-loops. Message: `auditioning <label>` where the label is `d <CanonicalName>` for the first form and
+loops, unchanged on every pass (the audition row never evolves, section 7). Message: `auditioning <label>` where the label is `d <CanonicalName>` for the first form and
 the specs as typed joined by `, ` for the second. How the audition replaces and then restores
 playback is in `timeline.md` (section 5.4).
 
@@ -620,7 +623,7 @@ All frequencies at the startup base B = 293.6648 (no globals file, no `tuneto`),
     W 0 1 1 1 0; degrees 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 0.
 29. Rejections: `h bayati` → `unknown pitch 'h'`; `d` → `missing maqam`; `d bayati,` →
     `missing pitch`; `r3` and `5` → `empty phrase`; `25` → `unknown pitch '25'`; `d bayati x` →
-    `rhythm 'x' must be non-zero digits`; `d bayati 4444 r25` →
+    `rhythm 'x' must be non-zero digits`; `d bayati 4444 r25` and `r25` alone →
     `repeat 25 is too many; a phrase repeats at most r20 (use a jump for longer loops)`. None adds a
     row or changes the remembered rhythm.
 30. Repeats: `d bayati 4444 r0` repeat 1; `d bayati 4444 3` repeat 3 with display
@@ -654,5 +657,5 @@ All frequencies at the startup base B = 293.6648 (no globals file, no `tuneto`),
     registry, `create Newname 9/8` → `scale must include 1/1` and `create Newname 1/1` →
     `too many jins (256); delete one first`, while `create Rast 1/1 9/8` → `created jins Rast`.
 40. `MAQAM_GLOBALS_PATH=/nonexistent-dir/g.ml`, `tuneto a` →
-    `✗ could not write /nonexistent-dir/g.ml; check directory permissions, then try the command again: <system error>`;
-    `hz(d4)` stays 293.6648 and a fresh `d bayati 4444` still has the scale of test 10.
+    `✗ could not write /nonexistent-dir/g.ml; check directory permissions, then try the command again: No such file or directory`
+    (the OS error text, `commands.md` 1.1); `hz(d4)` stays 293.6648 and a fresh `d bayati 4444` still has the scale of test 10.

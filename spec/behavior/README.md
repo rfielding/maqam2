@@ -50,7 +50,7 @@ the HUD of a recording are produced (`terminal.md` 5 and `services.md` 1.7-1.9 a
 their pixels are compared by eye, not by value).
 
 **Performance** is a hard requirement in every tier: no missed audio deadline at 64 frames and
-48 kHz with a NAM A2 capture, the sympathetic strings and the reverb running (protocol
+48 kHz with the bench NAM capture `patches/bench-a2.nam` (`nam.md` 6.12), the sympathetic strings and the reverb running (protocol
 `AudioPeriod`, the bench). Where a reference algorithm cannot meet it in some language, the
 implementation chooses a comparable one that does.
 
@@ -82,4 +82,5 @@ follows either. Owners where topics meet: phrase parsing, jins lookup, ratios an
 `timeline.md`; the command-line syntax, messages and row sources `commands.md` (deferring to the
 owners above for what they own); the recording HUD `services.md` 1.8; the `--render` path
 `signal-chain.md` with `services.md` 2; `nam` behavior `nam.md`; the event log `eventlog.md`; the
-language reference text (help, LLM system prompt) `commands.md` Appendix A.
+language reference text (help, LLM system prompt) `commands.md` Appendix A; the OS error text
+that ends many failure messages (C's `strerror` text, nothing added) `commands.md` 1.1.

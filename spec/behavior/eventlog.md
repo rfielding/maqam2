@@ -10,12 +10,22 @@ format (`signal-chain.md`, `terminal.md` 1).
 ## 1. Sessions
 
 The App numbers **interactions** 1, 2, 3, … in the order they start, per process; the number,
-as a decimal string, is the `session` of every event of that interaction. One interaction is:
+as a decimal string, is the `session` of every event of that interaction, except the messages of
+a `sessions { }` block of the protocol. One interaction is:
 
 - one part of a typed line (lines are split on `;`, `commands.md` 2), including an LLM prompt
   and the clock commands;
 - one part given after `--` on the command line (command mode, `services.md` 5);
 - the session load that `--render` or `--bench` performs before it starts (session 1).
+
+**Messages to the Audio callback.** In `spec/Maqam.leanfm` every message from App to Audio
+(`Phrase`, `Resync`, `Apply`, `NamModel`, `Stop`) sits in a `sessions { }` block: each such
+message is a session of its own, nested in its interaction. Its `session` is the interaction's
+number, a `.`, and its position among that interaction's messages to Audio, counted from 1 in send
+order: the first `Phrase` of interaction 1 is session `1.1`, the next `1.2`; the `Stop` of a quit
+interaction 3 is `3.1`. Every other line of the interaction carries the plain number. (LeanFM
+checks each block instance as its own session; a log that put these lines under the plain number
+would not conform.)
 
 Loading the globals at startup is not an interaction and is not logged. Interactions overlap: a
 recording, an LLM request or a NAM download finishes on its worker thread while later
@@ -29,7 +39,7 @@ Each line is one JSON object, UTF-8, ended by LF, with these members in this ord
 | member | value |
 |---|---|
 | `ts` | decimal string: nanoseconds of one monotonic clock of the machine; strictly increasing within the file (an event whose clock reading is not greater than the previous line's takes the previous `ts` + 1) |
-| `session` | decimal string (section 1) |
+| `session` | the interaction's number as a decimal string, or for a message to Audio that number, `.` and the message's position (section 1) |
 | `from`, `to` | role names exactly as the protocol writes them: `Performer`, `App`, `Audio`, `Recorder`, `Ffmpeg`, `Llm`, `Web`, `Disk` |
 | `label` | the protocol's message label |
 | `cause` | the `ts` of the event the protocol names as this message's cause; omitted when the protocol names none |
@@ -47,7 +57,8 @@ The App writes every line, including those for messages it sends to the Audio ca
 its workers observe (Recorder, Ffmpeg, Llm, Web, Disk outcomes are reported to the App, which logs
 them). The audio callback never logs. Lines are written whole (one write per line) and serialized
 across threads. If the file cannot be opened or a write fails, the App shows
-`✗ event log: {reason}` once in the response area, stops logging and keeps running.
+`✗ event log: {reason}` (the OS error text, `commands.md` 1.1) once in the response area, stops
+logging and keeps running.
 
 ## 4. Which branch, which lines
 
@@ -57,12 +68,15 @@ The branch is fixed by what the interaction is; the lines follow the branch in p
 trimmed, as typed). Then, only if the part succeeds, one `Phrase` (App → Audio) per audio command
 it sends, in send order, after the App has changed its own timeline: `kind` = the audio command's
 name (`commands.md` 1.1), `entry_id` = the id of the timeline row it adds, changes or removes, or
-absent. Then `Shown` (App → Performer, cause `Command`) when the part's final message does not
+absent: `MovePhrase` carries the id of the moved row; `QueueNextPhrase`, `SetCurPhrase`,
+`Rotate` and the `AddPhrase` of an audition row (`commands.md` 8.24, a row not in the timeline)
+carry none. Then `Shown` (App → Performer, cause `Command`) when the part's final message does not
 begin with `✗ `, otherwise `Rejected` (cause `Command`), and a rejected part has sent no audio
 command (`commands.md`: a rejected command changes nothing). Interactions that are rejected
 before their own branch starts (an `m` whose preconditions fail, an LLM prompt with no key or
-while another is in flight, a `nam` fetch refused before its download) are Command interactions
-ending in `Rejected`.
+while another is in flight, a `nam` fetch refused before its download, a `save` with no path
+while there is no session path, rejected `usage: save <path>` before any disk access) are
+Command interactions ending in `Rejected`.
 
 **Session** (`save`, `load`, and the load of `--render`/`--bench`). `Session` (Performer → App),
 `ReadOrWrite` (App → Disk, cause `Session`), then `Failed` (Disk → App, cause `ReadOrWrite`: the
@@ -96,14 +110,16 @@ lines.
 
 ## 5. Conformance tests
 
-1. `MAQAM_EVENT_LOG` unset: run command mode `-- "d bayati 44" q`; no file is created.
-2. Command mode `-- "d bayati 44" "bpm 999" q` with the log set gives three sessions: session 1
-   `Command{line:"d bayati 44"}`, `Phrase{kind:"AddPhrase", entry_id:"0"}`, `Shown`; session 2
-   `Command{line:"bpm 999"}`, `Rejected`; session 3 `Quit`, `Stop`; `session_conform` accepts it.
+1. `MAQAM_EVENT_LOG` unset: run command mode `maqam-live d bayati 44 -- q`; no file is created.
+2. Command mode `maqam-live d bayati 44 -- bpm 999 -- q` (`terminal.md` 1.3) with the log set gives three interactions: session
+   1 `Command{line:"d bayati 44"}`, session 1.1 `Phrase{kind:"AddPhrase", entry_id:"0"}`, session
+   1 `Shown`; session 2 `Command{line:"bpm 999"}`, `Rejected`; session 3 `Quit`, session 3.1
+   `Stop`; `session_conform` accepts it.
 3. `save /nonexistent-dir/x.mq` logs `Session`, `ReadOrWrite`, `Failed`, `LoadFailed`.
 4. `load patches/default.mq` logs `Session`, `ReadOrWrite`, `Done`, then one `Resync` per audio
    command, then `Loaded`; every `cause` names the `ts` of the event the protocol names.
-5. `ts` is strictly increasing over the whole file; every `session` is a decimal string.
+5. `ts` is strictly increasing over the whole file; every `session` is a decimal string, or
+   (messages to Audio only) two decimal strings joined by `.`.
 6. A prompt with no API key set logs `Command`, `Rejected` and never `Prompt` or `Ask`.
 7. No line of any test log contains a field not declared in `spec/Maqam.leanfm`, nor the value of
    any `*_API_KEY` or `TONE3000_ACCESS_TOKEN` variable set for the test.

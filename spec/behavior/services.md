@@ -69,7 +69,7 @@ happens (no file is touched, no worker starts):
    argument `-version`, stdin, stdout and stderr connected to the null device, and wait for it.
    - Program not found: `✗ video rendering requires ffmpeg on your PATH; install ffmpeg, or add it to PATH, then run m again`
    - Exit status not success: `✗ ffmpeg is installed but did not run successfully; run ffmpeg -version in your shell, fix that error, then run m again`
-   - Could not be started for another reason (reason = the OS error text):
+   - Could not be started for another reason (reason = the OS error text, `commands.md` 1.1):
      `✗ could not check ffmpeg: {reason}; make sure ffmpeg runs from your shell, then run m again`
 
 If all pass, the App takes a copy of the timeline rows and of the **start settings** (1.3),
@@ -156,8 +156,11 @@ For each entry in sequence order:
 1. If the entry's VCF generation differs from the current one, the current bank becomes the
    entry's bank and the filters are set to it; likewise the FX generation, settings and processor.
 2. On play 0 of the entry: `spawn_phrase_start(root_hz, sustain)` and
-   `spawn_sub_bass(root_hz, min(total_subdivs × (sub/SR) × max(repeat,1), 3.0))`
-   (`synthesis.md`), root_hz being the phrase's root frequency.
+   `spawn_sub_bass(root_hz, min(total_subdivs × (60 / (bpm × 2)) × repeat, 3.0))`
+   (`synthesis.md`), root_hz being the phrase's root frequency. The duration is exactly the
+   formula of `synthesis.md` 10 step 2, which owns it (f64, evaluated left to right; `repeat` is
+   at least 1); it is not computed from `sub/SR`, which can differ in the last bit and so change a
+   bass voice's lifetime by a frame.
 3. For each sample position p = 0 … bs−1 of the bar:
    1. If total_subdivs > 0: `curr = min(floor(p / sub), total_subdivs − 1)`. When `curr` differs
       from the previous sample's `curr` in this bar (always at p = 0), event `curr` of the bar
@@ -213,8 +216,9 @@ frames) so the live audio thread is not starved; this has no other observable ef
 ### 1.6 Files
 
 The recorder creates a private directory `<tmp>/maqam-live-<16 lowercase hex digits from a random
-source>/`, mode 0700, where `<tmp>` is the value of `TMPDIR` if it is set, absolute and made only
-of the characters `A-Z a-z 0-9 / . _ -` (without a trailing `/`), and `/tmp` otherwise. In it:
+source>/`, mode 0700, where `<tmp>` is the value of `TMPDIR` with every trailing `/` removed, if
+that is non-empty, absolute and made only of the characters `A-Z a-z 0-9 / . _ -`, and `/tmp`
+otherwise (`TMPDIR=/var/tmp/` gives `/var/tmp`; `TMPDIR=/` gives `/tmp`). In it:
 
 | File | Content |
 |---|---|
@@ -468,11 +472,12 @@ Outcomes (each shown as `✗ {e}` by the App, or `saved → {path}` on success):
 
 - Either attempt cannot start because the program is not found:
   `video rendering requires ffmpeg on your PATH; install ffmpeg, or add it to PATH, then run m again`
-- Either attempt cannot start for another reason (reason = OS error text):
+- Either attempt cannot start for another reason (reason = the OS error text, `commands.md` 1.1):
   `could not start ffmpeg: {reason}; make sure ffmpeg runs from your shell, then run m again`
 - Both attempts exit unsuccessfully:
   `ffmpeg failed to create MP4; read {D}/maqam-ffmpeg.log, fix the ffmpeg error shown there, then run m again`
-- Any other I/O error (writing a temp file, creating the directory, the rename):
+- Any other I/O error (writing a temp file, creating the directory, the rename; reason = the OS
+  error text, `commands.md` 1.1):
   `could not record: {reason}; check free disk space and the temp directory, then run m again`
 - Success: the App shows `saved → ./maqam-{ts}.mp4` (U+2192) and remembers it as the last
   recording (command mode prints it, section 5).
@@ -485,7 +490,11 @@ Outcomes (each shown as `✗ {e}` by the App, or `saved → {path}` on success):
   exited unsuccessfully) the directory is kept holding only `maqam-ffmpeg.log`, since the message
   names it.
 - The "recording in progress" state is cleared on every exit of the worker, success or failure.
-  When the App has shown the result, a new `m` is accepted.
+  When the App has shown the result, a new `m` is accepted. A worker that stops unexpectedly (it
+  crashes before reporting a result) is a failure like any other: the App shows
+  `✗ could not record: the recorder stopped unexpectedly; check free disk space and the temp directory, then run m again`,
+  the cleanup of this section applies as far as it can, and the event log ends the interaction
+  with `RenderFailed`, `RecordFailed` (1.12).
 - If the process quits while a recording is running, the worker may be abandoned; the
   `.partial.mp4` it leaves is never presented as a finished movie (it is hidden and named
   `.partial`).
@@ -669,7 +678,9 @@ completes successfully the App appends one exchange: (user, the sent prompt) and
   joined with LF} LF LF `Application result:` LF {the message shown after applying (3.12), or
   `LLM edit produced no visible result` if there is none}.
 
-A failed request (3.9) appends nothing. The history holds at most 16 exchanges (32 messages):
+A failed request (3.9) appends nothing. An edit whose request succeeded but whose commands are
+refused or rolled back by 3.12 is not a failed request: it appends its exchange, with the `✗ …`
+message 3.12 shows as the `Application result`. The history holds at most 16 exchanges (32 messages):
 before appending a 17th, the oldest exchange is dropped. (Upstream kept it unbounded.)
 
 ### 3.7 Edit prompt
@@ -744,6 +755,9 @@ HTTP errors (any request in this section):
   where msg = clean(the string at `/error/message`, else at `/error/error/message`, of B parsed as
   JSON; else B trimmed).
 - Transport failure (DNS, connect, TLS, timeout): `LLM request failed: {reason}; check your network connection and try again`.
+- The request's worker stops unexpectedly (it crashes before reporting a result): that transport
+  message with reason `the request stopped unexpectedly`, so the request no longer counts as in
+  flight and the interaction ends in its failure branch.
 
 All failures are shown as `✗ {e}`, logged `LlmFailed`, `AskFailed`, and leave the history and the
 score unchanged.
@@ -785,7 +799,11 @@ are ignored.
 **chatgpt edit.** Parse failure: `chatgpt tool-call response parse failed: {reason}`.
 `/choices/0/message/tool_calls` must be an array, else
 `chatgpt did not call apply_maqam_commands; ask again, or set OPENAI_MODEL to a model that supports tool calling`.
-The first call whose `/function/name` is `apply_maqam_commands` must have a string at
+An array with no call whose `/function/name` is `apply_maqam_commands` (empty, or only other
+tools) fails with the same message,
+`chatgpt did not call apply_maqam_commands; ask again, or set OPENAI_MODEL to a model that supports tool calling`.
+The first
+call whose `/function/name` is `apply_maqam_commands` must have a string at
 `/function/arguments`, else
 `chatgpt called the edit tool without command arguments; ask again with the edit request`;
 it is parsed as JSON (failure → `chatgpt edit tool arguments were not valid JSON: {reason}; ask again`)
@@ -800,7 +818,11 @@ the commands are extracted from `input` (3.11).
 ### 3.10 NAM research and the find_nam_captures tool
 
 **Automatic research** runs before a question's first request and before an edit's request.
-Let `l` = the prompt to send, lower-cased (ASCII). It runs when (A and B):
+The query is the prompt; for an edit prompt (starting `User wants this edit:` LF, 3.7) it is the
+text between that line and the first LF LF, the performer's own words. Let `l` = the query,
+lower-cased (ASCII); the test is never made on the whole prompt to send, whose fixed edit
+paragraph would match A and B for every edit (it contains ` nam ` and `use`; `nam.md` 3.5). It
+runs when (A and B):
 
 - A: `l` contains `.nam`, ` nam `, `neural amp`, `amp model` or `amp capture`; or starts with
   `nam `; or contains `tone` and one of `distort`, `overdrive`, `fuzz`, `crunch`, `high gain`,
@@ -809,8 +831,7 @@ Let `l` = the prompt to send, lower-cased (ASCII). It runs when (A and B):
   `get me`, `look up`, `lookup`, `where can i get`, `where do i get`, `metallica`, `mesa`,
   `marshall`, `5150`, `soldano`, `rectifier`.
 
-The query is the prompt; for an edit prompt (starting `User wants this edit:` LF) it is the text
-between that line and the first LF LF. results = search(query) (below); a search failure fails the
+results = search(query) (below); a search failure fails the
 whole request with its message. The prompt to send becomes
 `{prompt}` LF LF `maqam-live already performed NAM capture research for this request:` LF
 `{results}` LF LF `Use a researched result directly. Prefer an exact `` `nam tone3000 ID as name` `` command when one is listed. Otherwise, if there is a direct .nam URL, use `` `nam pin URL as name` ``. Do not tell the user to browse or research amp models.`
@@ -907,7 +928,9 @@ failure in this section is a failure of the request (3.9: `LlmFailed`, `AskFaile
    leaves it as any command would (`commands.md` 2.1), so the held commands begin with the
    audition-leaving resync of `timeline.md` 5.4, every audio command of it in its order (among
    them `SetVol`, one `SetBusVol` for each of the six buses, `SetDry`, then the rows). After
-   each command, if the message then begins with `✗`: restore the snapshot, discard all the held
+   each command, if that command's own outcome is an error (the message it set begins with `✗`;
+   a command that leaves the message unchanged has not failed, whatever older message is
+   shown): restore the snapshot, discard all the held
    audio commands (the engine never saw any of the edit, so no resync follows and an audition that
    was playing keeps playing), and show
    `{error}; restored the previous phrases, so ask for a simpler edit or try again` where {error}
@@ -920,7 +943,9 @@ A rollback also restores the custom jins registry as it was before the edit (ups
 decided here so that a rolled-back edit leaves no trace in the score). `nam tone3000` / `nam pin`
 are allowed (the edit prompt asks for them) and never write the session file (`nam.md`: only
 `save` writes it); a download one of them started before a later command failed is not cancelled,
-but its capture is not loaded and its row is removed with the rest of the edit.
+but its capture is not loaded and its row is removed with the rest of the edit: when it
+finishes it lands in the cache, nothing is installed, and its message is
+`NAM capture downloaded: {n}` as for a cache-only fetch (`nam.md` 2.4 step 5).
 
 ### 3.13 Minimizing repeated phrase commands
 
@@ -939,8 +964,10 @@ With the commands c₀ … c_{n−1} and the App's next row id X:
    len/b ≥ 2: if every consecutive block of b equals the first (same source and repeat), replace
    the run: b = 1 → the single command `{base} r{repeat × len}` where base is the source with a
    trailing `r<digits>` token removed (the source unchanged if it has none, a source of one token
-   gets ` r{…}` appended); b > 1 → the b sources of the first block followed by
-   `j {first id} {len/b}`. The first b that matches wins; none → unchanged.
+   gets ` r{…}` appended), only when repeat × len ≤ 20 (the phrase repeat bound, `tuning.md`
+   4.2); b > 1 → the b sources of the first block followed by `j {first id} {len/b}`. The first b
+   that matches wins; none → unchanged. When b = 1 matches but repeat × len > 20, the run is left
+   unchanged (no larger b is tried), and its commands consume ids as unminimized commands do.
 
 Examples: `["e minor 43 r2" ×4]` → `["e minor 43 r8"]`; `["sym on", "d rast 4", "e rast 4",
 "d rast 4", "e rast 4"]` with X = 5 → `["sym on", "d rast 4", "e rast 4", "j 6 2"]`.
@@ -961,10 +988,14 @@ the word, trimmed. An empty device (a bare `clockin`, also when typed with trail
 rejected: `✗ usage: clockin <device>` (resp. `✗ usage: clockout <device>`). Otherwise the App shows `clock ← {device}` (U+2190) for
 clockin or `clock → {device}` (U+2192) for clockout and starts a worker thread. If the device
 cannot be opened the worker reports it and the App shows
-`✗ clockin: cannot open {device}: {reason}` (resp. `clockout`), reason the OS error text. Errors
+`✗ clockin: cannot open {device}: {reason}` (resp. `clockout`), reason the OS error text
+(`commands.md` 1.1). Errors
 after opening (end of file, read or write errors) stop the worker silently. A new clockin replaces
 (stops) a running clockin worker; a new clockout replaces a running clockout worker, which first
-writes 0xFC (Stop). There is no command to stop them; they end with the process.
+writes 0xFC (Stop): the App asks the old worker to stop and waits for it to write 0xFC and exit
+(it notices within one loop sleep, at most 2 ms, 4.3) before the new worker opens its device, so
+on a reused device 0xFC always precedes the new 0xFA. There is no command to stop them; they end
+with the process.
 
 ### 4.2 clockin
 
@@ -1131,7 +1162,8 @@ the `4` because it is not an `r<digits>` token);
 `["up 0", "a rast 4", "b rast 4", "a rast 4", "b rast 4"]` → `["up 0", "a rast 4", "b rast 4", "j 5 2"]`;
 `["nam pin https://x.test/a.nam as a", "a rast 4", "b rast 4", "a rast 4", "b rast 4"]` →
 `["nam pin https://x.test/a.nam as a", "a rast 4", "b rast 4", "j 6 2"]` (the `nam pin` row takes
-id 5).
+id 5); `["e minor 43 r16" ×4]` → unchanged (16 × 4 = 64 exceeds r20, so the four lines are not
+merged, and applying them adds four rows).
 
 **Edit detection and research (3.2, 3.10)** — prompt → (edit?, research?):
 

@@ -10,9 +10,16 @@
   "protocol": "spec/Maqam.leanfm",
   "tasks": "spec/tasks.json",
   "evidence": "reports/",
-  "implementations": [],
+  "implementations": [
+    {
+      "name": "rust-a",
+      "implementation": "impl/rust-a/Implementation.lean",
+      "source": "impl/rust-a/"
+    }
+  ],
   "references": {
     "maqam": "~/code/maqam (the live Rust app; read only)",
     "Maqam": "~/code/leanFM/projects/Maqam (the reverse-engineered spec, impl/rust and impl/zig; read only)"
-  }
+  },
+  "default_implementation": "rust-a"
 }
