@@ -28,7 +28,9 @@ free: this document gives the reference, compared by eye.
 - **Cell width**: every glyph this document places is one cell wide: `▶ ▸ ▷ ◇ · • ● ┌ └ │ ─ ┐ ┘ ⏸ ✗
   ∞ → ↓ ◉ —` and ASCII. Text that comes from the performer, a file or a remote service is laid out
   by Unicode East-Asian width (a wide character takes two cells; a combining mark none); a control
-  character (U+0000..U+001F, U+007F) in such text is drawn as one space.
+  character (U+0000..U+001F, U+007F, and the C1 controls U+0080..U+009F, which valid UTF-8 can
+  carry and which written raw would act on the terminal: U+009B is CSI) in such text is drawn as
+  one space.
 - **Clipping**: every region clips its content to its own rectangle. Text that does not fit is cut
   at the region's right edge; rows that do not fit are not drawn. Nothing wraps unless this
   document says it wraps.
@@ -189,6 +191,8 @@ Command mode then:
 | Situation | Stream | Text | Exit |
 |---|---|---|---|
 | TUI ended by `q`, `quit`, Ctrl-C or Ctrl-Q | | | 0 |
+| TUI ended by SIGTERM, SIGHUP, SIGINT or SIGQUIT from outside (the terminal restored first, 2.4; no Quit interaction is logged, `eventlog.md` 4) | | | 128 + the signal number (143, 129, 130, 131 on Linux) |
+| TUI ended by the end of terminal input (end of file on stdin): as SIGHUP | | | 129 |
 | TUI: no audio output device, or it cannot be opened | stderr | `Error: <reason>` (`<reason>` is `no audio output device` when there is none) | 1 |
 | TUI: the terminal cannot be put in raw mode or drawn | stderr | `Error: <reason>` (after restoring the terminal) | 1 |
 | Command mode, whatever the commands did | stdout / stderr | 1.3 | 0 |
@@ -242,7 +246,9 @@ NAM latency test, and the MIDI clock threads (`clockin`, `clockout`).
 Repeat until the quit flag is set:
 
 1. One App tick (2.3).
-2. Read the terminal size and draw the whole screen for the current state (section 3).
+2. Read the terminal size and draw the whole screen for the current state (section 3). When
+   the terminal reports no size (the window-size request fails on stdout, stdin and stderr, or
+   gives 0 columns and 0 rows), the frame is drawn at W = 80, H = 24.
 3. Wait up to **40 ms** for input. If input arrives, decode the **first** key from it and handle
    it (section 4); remaining bytes of the same read stay queued and are handled one key per loop
    iteration (so a paste is processed key by key, with a redraw between keys).
@@ -274,19 +280,24 @@ output; 8-bit characters), then write `ESC[?1049h` (alternate screen). The first
 screen. Mouse reporting, bracketed paste, focus events and keyboard enhancement are not enabled.
 
 While running, the hardware cursor is shown and placed on the input cursor cell (3.5) after every
-frame in which the main screen is drawn, and hidden (`ESC[?25l`) during frames that show an
-overlay.
+frame in which the main screen is drawn and the command box has an interior, and hidden
+(`ESC[?25l`) during frames that show an overlay and frames whose command box has no interior row
+(C shorter than 3 rows, 3.5) or column (W < 3).
 
 Leaving, on **every** way out of the loop (quit, an error, a panic or fatal signal the program
-can intercept, SIGTERM, SIGHUP): reset attributes (`ESC[0m`), show the cursor (`ESC[?25h`), leave
-the alternate screen (`ESC[?1049l`) and restore the terminal settings saved at entry. Then the
+can intercept, SIGTERM, SIGHUP, SIGINT, SIGQUIT, the end of terminal input): reset attributes
+(`ESC[0m`), show the cursor (`ESC[?25h`), leave the alternate screen (`ESC[?1049l`), restore the
+terminal settings saved at entry and point stderr back at the file it named at entry. Then the
 audio streams stop and the process exits; worker threads still running (a recording, an LLM
 request, a download) are abandoned, and a recording in progress leaves no finished file
 (`services.md` encodes to a hidden staging name).
 
 Nothing may be written to stdout or stderr while the TUI is active (it would corrupt the screen):
-device errors reported by the audio system during the TUI are counted or shown in the message
-area instead (see Gaps closed).
+on entering, after raw mode, stderr (file descriptor 2) is pointed at the null device
+(`/dev/null`) until leaving, so nothing, the audio system's own library messages included, reaches
+the screen through it. Underruns are counted in the header (3.4); an audio stream that stops with
+an error during the TUI sets the message to `✗ audio error: <text>` (`<text>` the device's error,
+an OS error text, `commands.md` 1.1), see Gaps closed.
 
 ## 3. The screen
 
@@ -451,7 +462,8 @@ background, BG foreground, bold. When the cursor is at the end of the input, one
 space follows the text. The input is not scrolled: it is clipped at the right border. The hardware
 cursor is placed on the inverted cell: column `x + 3 + (width of the input text before the
 cursor)`, row y+1, but never beyond the last interior column. With C shorter than 3 rows the box
-is drawn per 3.3 and its content clipped (with C = 1 or 2 the input row is not visible).
+is drawn per 3.3 and its content clipped (with C = 1 or 2 the input row is not visible); when the
+box has no interior row or column, the hardware cursor is hidden (2.4).
 
 ### 3.6 R: the response box or the status line
 
@@ -460,8 +472,12 @@ message is drawn in its interior in ERR if it starts with `✗`, else in DIM, wo
 interior width, then scrolled up by the message scroll (that many wrapped lines are skipped; the
 scroll has no upper limit, so it can scroll past the end into an empty box). Wrapping: each `\n`
 starts a new line; a line wider than the interior is broken greedily at whitespace; a word longer
-than the interior is broken at the interior width; whitespace at a break is dropped from the start
-of the continuation line, while leading whitespace at the start of a source line is kept.
+than the interior does not fill the rest of the current line: the line is broken at the whitespace
+before it, and the word starts a line of its own and is cut greedily by cell width into pieces
+that each fill a line (a wide character that does not fit goes to the next piece), the text after
+it continuing on the line of its last piece; whitespace at a break is dropped from the start of the
+continuation line, while leading whitespace at the start of a source line is kept. Example at
+interior width 4: `ab cdefghij k` gives `ab`, `cdef`, `ghij`, `k`.
 
 **When there is no message**: no box. The first row of R shows, in DIM, starting at column 0:
 
@@ -497,13 +513,17 @@ One row, background BG, starting at column 0, the first case that applies:
    bytes, `<x:.0> KiB` from 1024 bytes, else `<n> B`. `<action>` is `load` when the capture is
    loaded after download, else `cache`.
 3. **A recording has finished in this run**: `  ◉ ` in (200,80,80) then the path in (160,160,180).
-4. Otherwise: `  m → record cycle to ./maqam-<ts>.mp4` in (55,55,70).
+4. Otherwise: `  m → record cycle to ./maqam-<ts>.mp4` in (55,55,70), with `<ts>` written
+   literally (it is a hint; no recording and so no time stamp exists yet).
 
 ### 3.8 Overlays
 
 Both overlays are a box covering the whole screen, border ACCENT, interior text default ACCENT on
 BG, not wrapped (lines are clipped at the right border), scrolled up by the overlay's own scroll
 (no upper limit). The hardware cursor is hidden. While an overlay is open no other region is drawn.
+The two-space prefix of an overlay line is plain ACCENT on BG (not bold, not underlined) whatever
+the line's attributes: they start at the line's text, so an underlined heading has no underline
+before it.
 
 **Help** (opened by the command `?` or `help`). Lines, each prefixed by two spaces:
 
@@ -1005,7 +1025,9 @@ this document fixes.
    panic leaves raw mode and the alternate screen). Rule: restore on every exit path (2.4).
 8. **Output during the TUI.** Upstream prints `Requested buffer size: ...` on stdout and audio
    errors on stderr; the latter corrupt the screen during the TUI. Rule: the buffer-size line goes
-   to stderr before the terminal is entered; nothing is printed while the TUI runs.
+   to stderr before the terminal is entered; nothing is printed while the TUI runs: stderr points
+   at the null device until the terminal is left, and a stream error is the message
+   `✗ audio error: <text>` (2.4).
 9. **`--bufsize` parse failure.** Upstream prints `Failed to parse: ...` on stdout. Rule: stderr
    (command mode's stdout carries only its result).
 10. **Control bytes.** Upstream (crossterm) turns Ctrl-<letter> into the plain letter and inserts

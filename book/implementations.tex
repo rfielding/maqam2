@@ -28,19 +28,25 @@ implementation's directory (\emph{Implementations stand alone}). Its
 \noindent The program it builds is \texttt{maqam-live}, with the command line of
 \path{spec/behavior/terminal.md} section 1.
 
-\section{Planned}
+\section{The implementations}
 \begin{center}
-\begin{tabular}{ll}
+\begin{tabular}{lll}
 \toprule
-Name & Language\\
+Name & Language & State\\
 \midrule
-\texttt{rust-a}, \texttt{rust-b} & Rust\\
-\texttt{zig-a}, \texttt{zig-b} & Zig\\
-\texttt{mojo} & Mojo\\
-\texttt{c} & C (plain C, no C++)\\
+\texttt{rust-a} & Rust & generated from the specification; \cmd{make check} passes\\
+\texttt{rust-b} & Rust & planned\\
+\texttt{zig-a}, \texttt{zig-b} & Zig & planned\\
+\texttt{mojo} & Mojo & planned\\
+\texttt{c} & C (plain C, no C++) & planned\\
 \bottomrule
 \end{tabular}
 \end{center}
+
+\noindent \texttt{rust-a} was written by agents that read only the inputs of
+the rule above. Every place they had to guess was logged and then settled in
+the specification (80 such gaps in its first pass), so the next
+implementation starts from a more complete specification than this one did.
 
 \noindent Two implementations in one language show how much the same
 specification leaves to the author; across languages the comparison shows what

@@ -301,7 +301,9 @@ With \texttt{MAQAM\_EVENT\_LOG=<path>} set, every implementation appends one
 JSON line per message of \texttt{MaqamLive} it takes part in:
 \texttt{\{ts, session, from, to, label, cause, fields\}}, \texttt{ts} in
 nanoseconds of one monotonic clock and strictly increasing, \texttt{session}
-the number of the interaction, \texttt{cause} the \texttt{ts} of the event the
+the number of the interaction (a message to the Audio callback, which the
+protocol puts in a \texttt{sessions} block, is a session of its own numbered
+\texttt{<interaction>.<k>}), \texttt{cause} the \texttt{ts} of the event the
 protocol names, \texttt{fields} only those the message declares. No line holds
 a secret. Unset, nothing is written. The App writes every line; the audio
 callback never logs. \doc{eventlog.md} lists the lines of every branch.

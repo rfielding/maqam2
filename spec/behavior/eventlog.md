@@ -104,9 +104,18 @@ either `Cached` followed by `NamModel` (App → Audio, one per model handed over
 (`nam <URL>`, `nam import <URL>`, an uncached `nam pin` or `nam tone3000`, typed, inserted or
 edited) and when each line is written. A load from the cache is a Command interaction. A download
 started by a session load or by an LLM edit belongs to that interaction and logs no Fetch-branch
-lines.
+lines; the `SetNamModel` it issues when it finishes comes after that interaction has ended
+(`Loaded`, `Applied`) and is not logged either.
 
-**Quit** (`q`, `quit`, Ctrl-C, the end of command mode): `Quit`, then one `Stop` (App → Audio).
+**Quit** (`q`, `quit`, Ctrl-C, Ctrl-Q, the end of command mode): `Quit`, then one `Stop` (App →
+Audio). The end of command mode is a Quit interaction only when no `q` or `quit` part of the run
+already logged one (`maqam-live d bayati 44 -- q` logs one Quit, the `q`'s, test 2). A TUI ended
+from outside (SIGTERM, SIGHUP, SIGINT or SIGQUIT) or by the end of terminal input (`terminal.md`
+1.5) logs no Quit interaction.
+
+**Not logged.** Besides the startup globals (section 1): the tempo a running `clockin` sends to
+the Audio callback (`SetBpm`, `services.md` 4.2), which belongs to no interaction and is not a
+message of `MaqamLive`, and the `SetNamModel` of a load- or LLM-started download (above).
 
 ## 5. Conformance tests
 

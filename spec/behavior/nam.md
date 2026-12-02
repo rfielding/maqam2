@@ -887,7 +887,12 @@ and type, then its zero and too-large checks, then its value checks (unknown nam
 modes, and the equalities of `input_size`, `condition_size`, `in_channels`, LSTM `input_size`
 and post-stack head `out_channels`); after all fields the derived checks (the `condition_dsp`
 channel match of 6.9, the head carry, the group counts, the mono output); then the floats bound;
-then the weight count.
+then the weight count. A list field is checked phase by phase over all its entries (the types of
+all entries, then its length, then the zero and too-large checks of each entry in order, then
+value checks such as activation names); each member of a sub-object (a layer `head`, `layer1x1`,
+`head1x1`, a FiLM site) is a field of its own, in the order written. A layer-array or LSTM
+`input_size` of 0 is a zero dimension (`failed to parse .nam JSON: …`); `in_channels` 0 and a
+post-stack head `out_channels` 0 fail their equality to 1 (`unsupported model feature: …`).
 
 ---
 

@@ -1,0 +1,14 @@
+[package]
+name = "maqam-services"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+maqam-core = { path = "../core" }
+maqam-nam = { path = "../nam" }
+maqam-dsp = { path = "../dsp" }
+libc = "0.2"
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }

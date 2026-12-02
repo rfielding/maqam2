@@ -1,0 +1,18 @@
+# impl/rust-a: maqam2 in Rust, generated from the specification alone (spec/, book/, docs/, patches/).
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/nam", "crates/dsp", "crates/services", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[profile.release]
+debug = 1
+codegen-units = 1
+lto = "thin"
+panic = "unwind"
+
+[profile.test]
+opt-level = 2

@@ -1,0 +1,24 @@
+[package]
+name = "maqam-live"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+maqam-core = { path = "../core" }
+maqam-nam = { path = "../nam" }
+maqam-dsp = { path = "../dsp" }
+maqam-services = { path = "../services" }
+libc = "0.2"
+unicode-width = "0.1"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lib]
+name = "maqam_live"
+path = "src/lib.rs"
+
+[[bin]]
+name = "maqam-live"
+path = "src/main.rs"
