@@ -15,6 +15,11 @@
       "name": "rust-a",
       "implementation": "impl/rust-a/Implementation.lean",
       "source": "impl/rust-a/"
+    },
+    {
+      "name": "mojo",
+      "implementation": "impl/mojo/Implementation.lean",
+      "source": "impl/mojo/"
     }
   ],
   "references": {

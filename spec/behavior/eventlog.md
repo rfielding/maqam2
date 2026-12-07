@@ -58,7 +58,8 @@ its workers observe (Recorder, Ffmpeg, Llm, Web, Disk outcomes are reported to t
 them). The audio callback never logs. Lines are written whole (one write per line) and serialized
 across threads. If the file cannot be opened or a write fails, the App shows
 `✗ event log: {reason}` (the OS error text, `commands.md` 1.1) once in the response area, stops
-logging and keeps running.
+logging and keeps running. The hooks (`--render`, `--bench`) have no response area: they write
+that line once to stderr, stop logging and go on; the exit code does not change.
 
 ## 4. Which branch, which lines
 

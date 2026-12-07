@@ -947,7 +947,10 @@ Heads (first token alpha, case-insensitive; digits after it ignored): `sym`, `sy
 **Setting tokens** (case-insensitive): `on`, `off`, `decay`, `gain`, `drive`, `amount`, `amt`,
 `level`, `send`, `up`, `down`, `interval`, `transpose`, `harmony`, `harm`, `chord`.
 **Sym targets**: `all`/`mix`/`master`, `mic`/`input`/`live`, `kanun`/`qanun`/`melody`,
-`bass`/`sub`/`subbass`, `drums`/`drum`/`kick`/`kicks` (no `sym` target).
+`bass`/`sub`/`subbass`, `drums`/`drum`/`kick`/`kicks` (no `sym` target). The target `all` names
+all four partitions: the change is applied to mic, kanun, bass and drums as if each were named, so
+its `on`/`off` sets each partition's `enabled` and leaves the master enable unchanged
+(`synthesis.md` 7.1). A line without a target is different: its `on`/`off` sets the master enable.
 
 **Parse** (producing a *sym change*). Let `R` be the tokens after the first.
 1. `R` empty: enabled = on.
@@ -1616,6 +1619,9 @@ spaces is a usage error; inserting before a non-existent id appends; sym interva
 discarded in the four special classifications; the three spellings of a lone sym drive row;
 `cab MIX 0.5` is an unknown cabinet; `nam3 x` is a nam command with the text `x` (8.22);
 `id {id} is already at top` and `nothing to rotate` are not errors.
+26. **`sym all`**: upstream applies a change targeted at `all` to each of the four partitions
+    (their `enabled` included) and leaves the master enable alone; the specification did not say
+    whether `all` named every partition or none. Now stated with the sym targets.
 
 ## 18. Conformance tests
 
@@ -1840,6 +1846,9 @@ Commands (continued):
      `already asking LLM; wait for the current answer, then try again`.
 148. `res 0.123456789012` → `0:vcf res 0.123456789012` (VALSRC, SHORT64);
      `d bayati 44`, `i0 vol 0.123456789012` → a row with source `vol 0.12345679` (SHORT32).
+149. `sym all off` → every partition's `enabled` is false and the master enable is unchanged
+     (still on after `sym on`); `sym off` → the master enable is false and each partition's
+     `enabled` is unchanged; `sym all decay 0.99` sets the decay of all four partitions.
 
 ## Appendix A. Language reference (normative text)
 

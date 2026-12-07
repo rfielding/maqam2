@@ -601,12 +601,16 @@ the app runs.
 - Before the output device starts, every page the callback uses is resident: lock all current and
   future mappings in RAM where the system allows it (Linux `mlockall(MCL_CURRENT | MCL_FUTURE)`);
   where it does not (macOS), write every buffer the callback uses once first and render one
-  silent block before starting the device.
+  silent block before starting the device, with the sequencer not yet started so the block spawns
+  and advances nothing. The bench writes every buffer once but renders no such block (it would
+  advance playback); on macOS it reports `memory_locked` false.
 - The thread that runs the callback asks once, before its loop and never from inside the callback,
   for real-time scheduling: Linux `SCHED_FIFO` at priority 10, else RealtimeKit
   (`MakeThreadRealtimeWithPID`, priority 10, after setting `RLIMIT_RTTIME` to 200000 us); macOS
   the Mach time-constraint policy (period = block duration, computation at most half of it), which
-  CoreAudio's own I/O thread already has. Failure to get either is not an error; the bench reports
+  CoreAudio's own I/O thread already has. Where real-time scheduling is refused, an implementation
+  may lower the thread's timer slack (Linux `prctl(PR_SET_TIMERSLACK, 1)`); this is free-tier and
+  reported nowhere. Failure to get either is not an error; the bench reports
   what it got (`fifo`, `rtkit`, `mach`, `none`) and whether memory was locked.
 - The callback never blocks: no lock other than a try-lock, no blocking channel send or receive,
   no file, terminal, network or process operation, no allocation and no freeing (7).
@@ -781,6 +785,9 @@ latency measurement is answered with `measured_ms` of the next frame taken, or w
 19. **The deadline at 64 frames** (6.6): upstream's reverb stutters at 64-frame buffers. Here the
     deadline is a hard requirement, and an implementation substitutes a cheaper comparable
     algorithm wherever a reference would miss it.
+20. **Warm-up and timer slack** (6.4): the silent warm-up block now starts nothing, the bench
+    skips it and reports `memory_locked` false on macOS, and lowering the timer slack when
+    real-time scheduling is refused is allowed.
 
 ## 11. Conformance tests
 

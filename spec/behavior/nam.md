@@ -650,8 +650,10 @@ Activations:
 | `LeakyReLU` | x if x > 0, else `slope·x`; `slope` from `negative_slope`, default 0.01 |
 
 An activation in JSON is a string (the name) or an object `{"type": name}` with an optional
-numeric `negative_slope` (a non-numeric `negative_slope`, `null` included, or any other shape, is unsupported:
-`unsupported model feature: activation: {json}`). Another name →
+numeric `negative_slope`; other keys of the object are ignored. A non-string `type` or an object
+without one, a non-numeric `negative_slope` (`null` included), or a value that is neither a string
+nor an object is unsupported:
+`unsupported model feature: activation: {json}`. Another name →
 `unsupported activation function: "{name}"`.
 
 ### 6.2 Top level
@@ -673,7 +675,7 @@ from metadata is applied.
 
 A missing required member, a wrong type, or invalid JSON fails with
 `failed to parse .nam JSON: {detail}`. The JSON is strict RFC 8259: a leading byte order mark is
-invalid JSON; when an object repeats a key, the last occurrence wins. The nesting limit is 128
+invalid JSON; the text must be valid UTF-8, and a `\u` escape of a lone surrogate is invalid JSON; when an object repeats a key, the last occurrence wins. The nesting limit is 128
 levels: a file in which arrays and objects nest to level 128 anywhere (the top-level object is
 level 1; ignored members such as `metadata` count) fails with
 `failed to parse .nam JSON: … nesting too deep`, so at most 127 levels load. A field that 6.4 to
@@ -717,7 +719,7 @@ Each layer-array (A1 fields, then the A2 additions; `n = len(dilations)` layers)
 | `kernel_size` / `kernel_sizes` | exactly one of the two (both or neither → `failed to parse .nam JSON: …`) | either key holds a scalar for all layers or a list of length `n`; entries ≥ 1 |
 | `activation` | required | one activation for all layers, or a list of length `n` |
 | `gating_mode` | — | `"none"`, `"gated"` or `"blended"`, or a list of length `n`; all entries must be equal (else `unsupported model feature: mixed gating modes`); another string `x` → `unsupported model feature: gating_mode "{x}"`; a non-string value or entry → `failed to parse .nam JSON: …` |
-| `gated` | false | A1: `true` means `"gated"`; ignored when `gating_mode` is present |
+| `gated` | false | A1: `true` means `"gated"`; when `gating_mode` is present it is not read at all (not even type-checked); `gating_mode: null` is a non-string value and fails |
 | `secondary_activation` | `Sigmoid` | one activation, or a list of length `n` whose `null` entries mean `Sigmoid`; parsed and checked even when unused |
 | `groups_input` | 1 | groups of the dilated conv |
 | `groups_input_mixin` | 1 | groups of the input mixer |
@@ -734,15 +736,20 @@ above for each field it omits (an object without `active` is active for `layer1x
 FiLM site objects (`conv_pre_film`, `conv_post_film`, `input_mixin_pre_film`,
 `input_mixin_post_film`, `activation_pre_film`, `activation_post_film`, `layer1x1_post_film`,
 `head1x1_post_film`): absent, null or `false` → inactive; an object → `active` (default true),
-`shift` (default true), `groups` (default 1). All group counts must be ≥ 1 and divide both
+`shift` (default true), `groups` (default 1); any other value, `true` included, →
+`failed to parse .nam JSON: …`. The group counts of active convs must be ≥ 1 and divide both
 dimensions of their conv (else `unsupported model feature: grouped conv: out ({o}) and in ({i}) must both be divisible by groups ({g})`;
-a group count of 0 gets this message with `(0)`: it is not a zero dimension of 6.11).
+a group count of 0 gets this message with `(0)`: it is not a zero dimension of 6.11). The group
+count of an inactive `layer1x1`, `head1x1` or FiLM site is parsed and type-checked but not checked
+against dimensions. `groups` and `input_size` have no upper bound of their own: a value too large
+fails divisibility or its equality.
 
 Derived per array: `M = B` for `"none"`, `2B` for `"gated"`/`"blended"`; `HO` = `head1x1`
 `out_channels` (default `C`); head-contribution width `HC = HO` when `head1x1` is active, else
 `B`. The FiLM site dimensions `D[0..7]` are `C, M, cond, M, M, B, C, HO` in the site order above.
 
-Further checks: the top-level model's output must be one channel (`H` of the last array is 1, or
+Further checks: a top-level model (one not nested in a `condition_dsp`; the submodels of a
+top-level container are top-level too) must have output one channel (`H` of the last array is 1, or
 a post-stack head is present), else `unsupported model feature: top-level WaveNet must be mono-output, but produces {H} channels (a multi-channel WaveNet is only valid as a nested condition_dsp)`;
 for arrays i > 0, `HC` of array i must equal `H` of array i−1 (the head carry), else
 `unsupported model feature: layer-array head-carry width mismatch: …`.
@@ -867,12 +874,16 @@ built model whose weights, histories and scratch exceed 67 108 864 floats; a zer
 (category `failed to parse .nam JSON: …`). No `.nam` input may crash the app: every malformed or
 hostile file fails with one of the categories of this section. The error text shown is
 `{category}{detail}` as in the messages above; the category prefix is exact, the detail free.
+The category `model config dimensions are too large to be valid` is followed by `: ` and its
+detail, like the others. Reading the file is not part of building: a file that cannot be opened or
+read fails with its caller's text (`terminal.md` 1.5 for the bench, 1.3 above for `nam` commands), the
+OS error text of `commands.md` 1.1.
 
 **Floats of a built model.** The sum, over every model in its tree (the top-level model, every
 `condition_dsp` and every submodel of a container, the unused ones included), of: its weights
-(the count its config implies, 6.5 and 6.7); its histories (Σ over every Conv of `(K−1)·d·in`);
+(the count its config implies, 6.5 and 6.7; a container has no weights of its own); its histories (Σ over every Conv of `(K−1)·d·in`);
 and its scratch (per layer-array `input_size + C + 2M + B + HO + HC + H` plus `R` of each active
-FiLM site; per post-stack head conv its `cout`; per LSTM `2N` per layer plus `4N`). A model's
+FiLM site, counted once per layer-array since its layers share the scratch; per post-stack head conv its `cout`; per LSTM `2N` per layer plus `4N`). A model's
 total (its own plus that of the models nested in it) is checked once its config has passed every
 other check, before its weight count (6.5).
 
@@ -1119,6 +1130,11 @@ Not changed, and required: NAM is not resampled; the model keeps running while b
 timeline load row only enables NAM; typed `nam` commands append a row at the end of the timeline.
 
 ---
+28. The .nam reading left open: extra keys of an activation object, `gated` beside `gating_mode`,
+    a FiLM site written `true`, group checks of inactive convs, the bound on `groups` and
+    `input_size`, which models must be mono, how FiLM scratch and a container count toward the
+    floats bound, the separator after the dimensions category, invalid UTF-8 and lone surrogates,
+    and the text for an unreadable file. Each is now stated in 6.1, 6.2, 6.4 and 6.11.
 
 ## 11. Conformance tests
 

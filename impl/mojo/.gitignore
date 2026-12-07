@@ -1,0 +1,4 @@
+build/
+render.wav
+*.onsets.jsonl
+*.period.jsonl

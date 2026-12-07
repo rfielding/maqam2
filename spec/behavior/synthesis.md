@@ -113,8 +113,9 @@ and exact everywhere, G15); return the first candidate with the strictly smalles
 
 Inputs of a spawn: the event and its `hz`; the current sustain `S` (the `s`/`sus` setting,
 0.05..10 s, default 1.25; voices keep the value they were spawned with); `scale` and `root`, the
-frequency list and `root_hz` of the timeline entry that is current after the frame's tick (an
-entry without a scale has an empty list and, if no entry exists at all, `root = 0.0`);
+frequency list and `root_hz` of the timeline entry that is current after the frame's tick (a jump
+or control entry has an empty list and `root_hz` 293.6648, D4 on the oud lattice, as upstream's
+empty phrase does; if no entry exists at all, the list is empty and `root = 0.0`);
 `sub = 60 / (bpm * 2)` seconds (one subdivision, f64; the recorder uses 0.25, section 10);
 `P`, the phrase duration below.
 
@@ -642,6 +643,9 @@ types, every operation rounded in the written order without contraction, correct
 - **G15 `snap` distance.** Upstream compares `|log2(c / x)|`, whose last bit depends on the
   platform's `log2`. Here `max(c / x, x / c)` is compared (3.2): the same order, computed with
   IEEE divisions only, so the snapped pitch, an exact-tier result, agrees everywhere.
+- **G16 Root of a non-phrase entry.** Upstream gives jump and control entries an empty phrase
+  whose root is D4 (293.6648 Hz) with no scale; the specification said only that such an entry has
+  no scale. Now stated in 3.2: `root_hz` 293.6648, the scale empty.
 
 ## 13. Conformance tests
 
@@ -753,6 +757,10 @@ differently replaces those checks with the comparison criteria of the registry's
     is `dry`. With a row `vcf kanun 800` before the phrase, the same lines appear and the `kanun`
     lines have bus `kanun`. A snare's line has `freq_hz` `0.000000`. With 1024 voices sounding, a
     new event writes no line. Two runs write identical files.
+37. **Root of a non-phrase entry** (`--render … --onsets`): an event spawned while the current
+    entry after the tick is a jump or control row uses `root` 293.6648 and an empty scale, so the
+    lines of 3.3 that use the root have `freq_hz` from 293.6648 (bass `146.832400`), and those that
+    snap to the scale keep their unsnapped value.
 
 ## Open questions
 
